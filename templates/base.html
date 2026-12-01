@@ -12,7 +12,7 @@
   <link rel="icon" type="image/png" sizes="16x16" href="/ds/brand/icon-16.png">
   <link rel="icon" type="image/png" sizes="32x32" href="/ds/brand/icon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/ds/brand/icon-180.png">
-  <meta name="theme-color" content="#1677ff">
+  <meta name="theme-color" content="#ffffff">
   <style>{{ ds_css()|safe }}</style>
   <style>{{ ds_feedback_css()|safe }}</style>
   <script>{{ ds_feedback()|safe }}</script>
@@ -27,10 +27,12 @@
     .vip-nav { display: flex; gap: var(--ant-space-1); }
     .vip-nav a {
       display: inline-flex; align-items: center; gap: 4px; height: 36px; padding: 0 12px;
-      border-radius: var(--ant-radius-md); color: var(--ant-color-text); font-size: var(--ant-font-size-base);
+      border-radius: var(--radius-2lg); color: var(--color-text-secondary); font: var(--type-body-medium);
     }
-    .vip-nav a:hover { background: rgba(0, 0, 0, .04); text-decoration: none; }
-    .vip-nav a.cur { color: var(--ant-primary); font-weight: 600; background: var(--ant-primary-bg); }
+    @media (hover: hover) {
+      .vip-nav a:hover { background: var(--color-dropdown-item-hover-background); text-decoration: none; }
+    }
+    .vip-nav a.cur { color: var(--color-button-ghost-foreground); font-weight: 600; background: var(--color-pill-tab-blue-selected-background); }
     .vip-nav, .vip-meta { flex: none; }
   </style>
 </head>

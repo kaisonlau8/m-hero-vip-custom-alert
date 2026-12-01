@@ -1,4 +1,4 @@
-/* feedback.css — Ant Design v5 交互反馈（Button loading / Spin / Message / Notification）
+/* feedback.css — VIP 交互反馈（Button loading / Spin / Message / Notification）
    只使用 antd-lite 已有 token，不改主题色。动效是组件自带的旋转与进出场，
    不引入第三方动画库。本控制台没有文件上传，因此这里不放 Upload / Progress。 */
 
@@ -27,14 +27,14 @@
   opacity: 0.65;
 }
 .ant-btn.ant-btn-primary.ant-btn-loading[disabled] {
-  color: #fff;
-  background: var(--ant-primary);
-  border-color: var(--ant-primary);
+  color: var(--color-text-white);
+  background: var(--gradient-button-primary-default);
+  border-color: transparent;
 }
 .ant-btn.ant-btn-danger.ant-btn-loading[disabled] {
-  color: #cf1322;
+  color: var(--color-text-destructive);
   background: var(--ant-color-bg-container);
-  border-color: var(--ant-error);
+  border-color: var(--ant-error-border);
 }
 .ant-btn.ant-btn-loading[disabled]:not(.ant-btn-primary):not(.ant-btn-danger) {
   color: var(--ant-color-text);
@@ -42,7 +42,7 @@
   border-color: var(--ant-color-border);
 }
 
-/* ---- Spin：四圆点，主色 #1677ff ---- */
+/* ---- Spin：沿用共享主色 ---- */
 .ant-spin {
   display: inline-block;
   color: var(--ant-primary);
@@ -90,7 +90,7 @@
   margin-top: 8px;
   font-size: var(--ant-font-size-base);
   color: var(--ant-primary);
-  text-shadow: 0 1px 2px #fff;
+  text-shadow: 0 1px 2px var(--color-white);
 }
 .ant-spin-nested-loading > .ant-spin {
   position: absolute;
@@ -134,11 +134,7 @@
   gap: 8px;
   max-width: min(520px, calc(100vw - 32px));
   padding: 9px 12px;
-  background: #fff;
-  border-radius: var(--ant-radius-lg);
-  box-shadow: var(--ant-shadow-dropdown);
-  font-size: var(--ant-font-size-base);
-  line-height: 1.5714;
+  font: var(--type-body);
   color: var(--ant-color-text);
   text-align: left;
   pointer-events: all;
@@ -176,10 +172,6 @@
   position: relative;
   margin-bottom: 16px;
   padding: 16px 36px 16px 24px;
-  background: #fff;
-  border-radius: var(--ant-radius-lg);
-  box-shadow: var(--ant-shadow-dropdown);
-  line-height: 1.5714;
   pointer-events: all;
   animation: antNotificationFadeIn 0.2s ease-out;
 }
@@ -200,14 +192,13 @@
 .ant-notification-notice-info .ant-notification-notice-icon { color: var(--ant-primary); }
 .ant-notification-notice-message {
   margin-left: 36px;
-  font-size: var(--ant-font-size-card-title);
-  font-weight: 600;
+  font: var(--type-headline);
   color: var(--ant-color-text);
 }
 .ant-notification-notice-description {
   margin-top: 4px;
   margin-left: 36px;
-  font-size: var(--ant-font-size-base);
+  font: var(--type-body);
   color: var(--ant-color-text-secondary);
 }
 .ant-notification-notice-close {
@@ -226,7 +217,7 @@
   cursor: pointer;
   border-radius: var(--ant-radius-sm);
 }
-.ant-notification-notice-close:hover { color: var(--ant-color-text); background: rgba(0, 0, 0, .04); }
+.ant-notification-notice-close:hover { color: var(--color-text-primary); background: var(--color-background-primary-hover); }
 
 @keyframes antNotificationFadeIn {
   0% { opacity: 0; transform: translateX(100%); }

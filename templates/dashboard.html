@@ -28,7 +28,7 @@
     <div class="label" id="keepalive-detail">{% if keepalive_info.need_login %}请在浏览器中完成 DMS 登录{% else %}DMS 保活{% endif %}</div>
   </div>
   <div class="stat">
-    <div class="num" id="recorder-status" style="color:{% if recorder_info.running %}var(--ant-warning-text){% else %}rgba(0,0,0,.45){% endif %};">
+    <div class="num" id="recorder-status" style="color:{% if recorder_info.running %}var(--ant-warning-text){% else %}var(--color-text-secondary){% endif %};">
       {% if recorder_info.running %}录制中{% else %}空闲{% endif %}
     </div>
     <div class="label">浏览器录制</div>
@@ -198,7 +198,7 @@ function renderRecorder(d) {
   var stopBtn = document.getElementById('btn-recorder-stop');
   if (statusEl) {
     statusEl.textContent = rec.running ? '录制中' : '空闲';
-    statusEl.style.color = rec.running ? 'var(--ant-warning-text)' : 'rgba(0,0,0,.45)';
+    statusEl.style.color = rec.running ? 'var(--ant-warning-text)' : 'var(--color-text-secondary)';
   }
   if (detailEl) {
     detailEl.innerHTML = rec.running
@@ -283,7 +283,7 @@ function renderSessionMonitor(m) {
   var labels = {logged_in:'已登录', logged_out:'退出登录', missing:'无标签', offline:'浏览器离线', other:'其他'};
   var status = (m.current && m.current.status) || 'other';
   statusEl.textContent = labels[status] || status;
-  statusEl.style.color = status === 'logged_out' ? 'var(--ant-warning-text)' : (status === 'logged_in' ? 'var(--ant-success-text)' : 'rgba(0,0,0,.45)');
+  statusEl.style.color = status === 'logged_out' ? 'var(--ant-warning-text)' : (status === 'logged_in' ? 'var(--ant-success-text)' : 'var(--color-text-secondary)');
   if (countEl) countEl.textContent = (m.today && m.today.logoutEvents) || 0;
   if (changedEl) changedEl.textContent = m.lastChangeAt || '—';
   if (table) {
