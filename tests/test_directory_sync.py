@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from directory_sync import records_to_stores
@@ -82,7 +84,7 @@ def test_records_to_stores_parses_all_manager_slots(fake_records):
     by_code = {store["code"]: store for store in stores}
 
     store_1 = by_code["D001"]
-    assert store_1["region"] == "华中1区"
+    assert store_1["region"] == "华中区"
     assert store_1["supervisor"] == {
         "name": "督导甲",
         "phone": "13800000000",
@@ -144,3 +146,36 @@ def test_alias_empty_does_not_override_and_duplicate_merges_phone():
         "售后业务负责人手机号 2": "13800000000",
     }
     assert _parse_service_managers(fields) == [{"name": "张三", "phone": "13800000000", "open_id": "ou_a"}]
+
+
+def test_region_alias_mapping_does_not_touch_other_text():
+    from directory_sync import normalize_region
+
+    for alias in ("华中1区", "华中2区", "华中一区", "华中二区", "华中1", "华中2", "华中一", "华中二"):
+        assert normalize_region(alias) == "华中区"
+    assert normalize_region(" 华中 1区 ") == "华中区"
+    assert normalize_region("华中区") == "华中区"
+    assert normalize_region("华中") == "华中"
+    assert normalize_region("华中战区") == "华中战区"
+    assert normalize_region("西北区") == "西北区"
+
+
+def test_load_directory_maps_legacy_cache_and_dedupes_regions(tmp_path, monkeypatch):
+    import directory_sync
+
+    path = tmp_path / "store_directory.json"
+    path.write_text(json.dumps({
+        "synced_at": "2026-12-24 08:30:00",
+        "stores": [
+            {"code": "A", "name": "甲", "region": "华中1区"},
+            {"code": "B", "name": "乙", "region": "华中2"},
+            {"code": "C", "name": "丙", "region": "华中战区"},
+        ],
+        "regions": ["华中1区", "华中2区", "华中战区", "西北区"],
+    }, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(directory_sync, "DIRECTORY_PATH", path)
+    data = directory_sync.load_directory()
+    assert [s["region"] for s in data["stores"]] == ["华中区", "华中区", "华中战区"]
+    assert data["regions"] == ["华中区", "华中战区", "西北区"]
+    # 读取映射只影响返回值，不改写缓存文件
+    assert json.loads(path.read_text(encoding="utf-8"))["stores"][0]["region"] == "华中1区"

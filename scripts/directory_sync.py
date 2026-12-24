@@ -53,6 +53,22 @@ def _field_text(value: Any) -> str:
     return str(value).strip()
 
 
+_HUAZHONG_ALIASES = frozenset({
+    "华中1区", "华中2区", "华中一区", "华中二区",
+    "华中1", "华中2", "华中一", "华中二",
+})
+
+
+def normalize_region(value: Any) -> Any:
+    """目录区域：去空白后精确匹配合并别名，写成「华中区」；其它值原样保留。"""
+    if not isinstance(value, str):
+        return value
+    key = "".join(value.split())
+    if key in _HUAZHONG_ALIASES:
+        return "华中区"
+    return value
+
+
 def _normalize_phone(value: Any) -> str:
     phone = _field_text(value).replace("+86-", "").replace("+86", "").replace(" ", "").replace("-", "")
     if phone.endswith(".0") and phone[:-2].isdigit():
@@ -162,7 +178,7 @@ def records_to_stores(records: list[dict]) -> tuple[list[dict], list[str]]:
             {
                 "code": code,
                 "name": name,
-                "region": _field_text(fields.get("区域")),
+                "region": normalize_region(_field_text(fields.get("区域"))),
                 "province": _field_text(fields.get("门店省")),
                 "city": _field_text(fields.get("门店市")),
                 "district": _field_text(fields.get("门店区")),
@@ -183,7 +199,26 @@ def load_directory() -> dict:
         return {"stores": [], "regions": []}
     with open(DIRECTORY_PATH, "r", encoding="utf-8") as f:
         data = json.load(f)
-    return data if isinstance(data, dict) else {"stores": [], "regions": []}
+    if not isinstance(data, dict):
+        return {"stores": [], "regions": []}
+    data = dict(data)
+    stores = data.get("stores")
+    if isinstance(stores, list):
+        mapped_stores = []
+        for store in stores:
+            if isinstance(store, dict) and "region" in store:
+                store = {**store, "region": normalize_region(store.get("region"))}
+            mapped_stores.append(store)
+        data["stores"] = mapped_stores
+    regions = data.get("regions")
+    if isinstance(regions, list):
+        deduped = []
+        for region in regions:
+            mapped = normalize_region(region)
+            if mapped not in deduped:
+                deduped.append(mapped)
+        data["regions"] = deduped
+    return data
 
 
 def load_sync_state() -> dict:
