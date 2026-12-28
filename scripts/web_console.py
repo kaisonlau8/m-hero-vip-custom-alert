@@ -1001,6 +1001,7 @@ def _async_mark_store_reminded(
     open_id: str,
     message_id: str,
     card: dict,
+    task_code: str = "",
 ) -> None:
     try:
         from tracking_bitable import mark_store_reminded
@@ -1014,6 +1015,17 @@ def _async_mark_store_reminded(
                 print(f"[feishu-card] async patch failed: {exc}")
     except Exception as exc:
         print(f"[feishu-card] async mark failed: {exc}")
+
+    try:
+        from match_and_notify import complete_todos_for_confirmation
+
+        complete_todos_for_confirmation(
+            task_code=task_code,
+            record_id=record_id,
+            confirmer_open_id=open_id,
+        )
+    except Exception as exc:
+        print(f"[feishu-card] async todo complete failed: {exc}")
 
 
 @app.route("/feishu/card", methods=["GET", "POST"])
@@ -1142,6 +1154,7 @@ def feishu_card_callback():
                 "open_id": open_id,
                 "message_id": message_id,
                 "card": card,
+                "task_code": str(payload.get("task_code") or ""),
             },
             daemon=True,
         ).start()
