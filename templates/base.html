@@ -20,7 +20,6 @@
   <style>
     .ant-header .in { max-width: 1080px; }
     .container { max-width: 960px; }
-    .vip-meta { margin-left: auto; font-size: var(--ant-font-size-table); color: var(--ant-color-text-tertiary); white-space: nowrap; }
     /* 水平导航（桌面）：裸 nav，<=860px 由 cards.js 自动插入汉堡并加 .has-burger，
        antd-lite.css 4.6 把它收成统一右侧抽屉（遮罩/Esc/链接关闭都在 cards.js 里）。
        断点、动画曲线、抽屉宽度与层级全部来自设计系统，页面不再自带一套。 */
@@ -33,7 +32,7 @@
       .vip-nav a:hover { background: var(--color-dropdown-item-hover-background); text-decoration: none; }
     }
     .vip-nav a.cur { color: var(--color-button-ghost-foreground); font-weight: 600; background: var(--color-pill-tab-blue-selected-background); }
-    .vip-nav, .vip-meta { flex: none; }
+    .vip-nav { flex: none; }
   </style>
 </head>
 <body>
@@ -43,7 +42,6 @@
     <nav class="vip-nav" aria-label="主导航">
       {{ vip_nav_links() }}
     </nav>
-    <span class="vip-meta">端口 9002</span>
   </div></header>
   <div class="container">
     {% block content %}{% endblock %}

@@ -538,7 +538,7 @@ def _start_recorder(session_name: str = "") -> dict:
         return {"started": False, "error": "请先启动登录浏览器"}
     port = int(browser.get("port") or 0)
     if not port or not _cdp_port_alive(port):
-        return {"started": False, "error": "浏览器 CDP 不在线，请先启动登录"}
+        return {"started": False, "error": "浏览器未连接，请先启动登录"}
 
     python_bin = PLUGIN_ROOT / ".venv" / "bin" / "python"
     if not python_bin.exists():
@@ -606,7 +606,7 @@ def _start_recorder(session_name: str = "") -> dict:
     _save_recorder_state(payload)
     return {
         "started": True,
-        "message": "已附着到当前浏览器开始录制，请在 DMS 中操作；结束后点击停止。",
+        "message": "已开始录制，请在 DMS 页面中操作，结束后点击停止。",
         "recorder": _get_recorder_info(),
     }
 
@@ -639,7 +639,7 @@ def _stop_recorder() -> dict:
     return {
         "stopped": True,
         "session_dir": session_dir,
-        "message": "录制已停止" + (f"，输出目录: {session_dir}" if session_dir else ""),
+        "message": "录制已停止",
     }
 
 
@@ -927,9 +927,9 @@ def api_browser_launch():
                 "browser": Path(recovered["browserExecutable"]).stem if recovered.get("browserExecutable") else "未知",
                 "pid": recovered["pid"],
                 "port": recovered["port"],
-                "message": "新浏览器因 profile 冲突退出，已自动连接到现有浏览器会话",
+                "message": "已自动连接到现有浏览器会话",
             })
-        return jsonify({"error": "浏览器启动后立即退出（可能已有同 profile 浏览器在运行）"}), 500
+        return jsonify({"error": "浏览器启动后立即退出，请检查是否已有浏览器在运行"}), 500
 
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     write_browser_state(RUNTIME_DIR / "browser-state.json", {
@@ -1335,7 +1335,7 @@ def api_vip_sync():
         return vip
 
     _run_in_thread(_job)
-    return jsonify({"ok": True, "message": "已开始同步多维表"})
+    return jsonify({"ok": True, "message": "已开始同步名单"})
 
 
 @app.route("/api/vip/pipeline", methods=["POST"])
@@ -1359,7 +1359,7 @@ def api_vip_pipeline():
         )
 
     _run_in_thread(_job)
-    return jsonify({"ok": True, "message": "已开始流水线"})
+    return jsonify({"ok": True, "message": "已开始同步并发送提醒"})
 
 
 @app.route("/api/vip/crawl", methods=["POST"])
@@ -1373,7 +1373,7 @@ def api_vip_crawl():
         return crawl(output_dir=PLUGIN_ROOT / "download")
 
     _run_in_thread(_job)
-    return jsonify({"ok": True, "message": "已开始爬取"})
+    return jsonify({"ok": True, "message": "已开始同步 DMS 数据"})
 
 
 def _scheduler_loop() -> None:
