@@ -179,3 +179,48 @@ def test_load_directory_maps_legacy_cache_and_dedupes_regions(tmp_path, monkeypa
     assert data["regions"] == ["华中区", "华中战区", "西北区"]
     # 读取映射只影响返回值，不改写缓存文件
     assert json.loads(path.read_text(encoding="utf-8"))["stores"][0]["region"] == "华中1区"
+
+
+def test_sync_directory_from_contacts_export_file(tmp_path, monkeypatch):
+    import directory_sync
+
+    export_file = tmp_path / "contacts_export.json"
+    export_file.write_text(json.dumps({
+        "source": "m-hero-contacts",
+        "stores": [
+            {
+                "code": "MSCHUB002",
+                "name": "武汉光谷店",
+                "region": "华中1区",
+                "province": "湖北省",
+                "city": "武汉市",
+                "district": "江夏区",
+                "status": "active",
+                "supervisor": {"name": "许三林", "phone": "18100001111", "open_id": "ou_sup_1"},
+                "service_managers": [{"name": "金铃伟", "phone": "13500002222", "open_id": ""}],
+            },
+            {
+                "code": "MSCRET001",
+                "name": "已退网店",
+                "region": "华北区",
+                "status": "retired",
+                "supervisor": {"name": "张德文", "phone": "13900003333", "open_id": "ou_sup_2"},
+                "service_managers": [],
+            },
+        ],
+    }, ensure_ascii=False), encoding="utf-8")
+
+    monkeypatch.delenv("MHERO_CONTACTS_URL", raising=False)
+    monkeypatch.setenv("MHERO_CONTACTS_EXPORT_PATH", str(export_file))
+    monkeypatch.setattr(directory_sync, "DIRECTORY_PATH", tmp_path / "store_directory.json")
+    monkeypatch.setattr(directory_sync, "SYNC_STATE_PATH", tmp_path / ".runtime" / "state.json")
+    monkeypatch.setattr(directory_sync, "resolve_phone_to_open_id", lambda p: f"ou_resolved_{p[-4:]}")
+    monkeypatch.setattr(directory_sync, "_fetch_records", lambda: (_ for _ in ()).throw(AssertionError("should not hit bitable")))
+
+    res = directory_sync.sync_directory()
+    assert res["source"] == "m-hero-contacts"
+    assert res["store_count"] == 1
+    saved = json.loads((tmp_path / "store_directory.json").read_text(encoding="utf-8"))
+    assert saved["stores"][0]["code"] == "MSCHUB002"
+    assert saved["stores"][0]["region"] == "华中区"
+    assert saved["stores"][0]["service_managers"][0]["open_id"] == "ou_resolved_2222"

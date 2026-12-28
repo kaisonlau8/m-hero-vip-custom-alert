@@ -4,7 +4,7 @@
 <header class="ant-page-header" data-ds-back="/" data-ds-back-label="首页">
   <div class="ant-page-header-heading">
     <h1>门店联系人</h1>
-    <div class="ant-page-header-sub">门店 / 督导 / 区域来自飞书多维表格，全国收件人在本系统单独维护</div>
+    <div class="ant-page-header-sub">门店 / 督导 / 区域来自「猛士联络人」，全国收件人在本系统单独维护</div>
   </div>
 </header>
 
@@ -17,9 +17,9 @@
 {% endif %}
 
 <div class="ant-card">
-  <div class="ant-card-head"><h2 class="ant-card-head-title">从飞书多维表格同步</h2></div>
+  <div class="ant-card-head"><h2 class="ant-card-head-title">从「猛士联络人」同步</h2></div>
   <div class="ant-card-body">
-  <p class="muted">店代码、区域、督导、售后负责人来自「参与考核特约店清单」。VIP 仍按「区域 × VIP 级别」提醒人表发送，这里的全国收件人只额外抄送无按钮通知。每天 00:00 会随提醒人表一起同步。</p>
+  <p class="muted">店代码、区域、督导、售后负责人统一来自「猛士联络人」应用。VIP 仍按「区域 × VIP 级别」提醒人表发送，这里的全国收件人只额外抄送无按钮通知。每天 00:00 会随提醒人表一起同步。</p>
   {% if sync_state.synced_at %}
   <p class="muted">最近同步：{{ sync_state.synced_at }}，门店 {{ sync_state.store_count or 0 }} 家，区域 {{ sync_state.region_count or 0 }} 个</p>
   {% endif %}
