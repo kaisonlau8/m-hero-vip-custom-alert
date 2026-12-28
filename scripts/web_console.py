@@ -219,7 +219,7 @@ def _detect_available_browsers() -> list[dict]:
             "name": "custom",
             "path": env_path,
             "available": True,
-            "label": f"Chromium ({Path(env_path).name})",
+            "label": "内置浏览器",
             "default": True,
         })
     for name, path in DEFAULT_BROWSER_CANDIDATES.items():
@@ -764,7 +764,7 @@ def api_todo_settings():
         return denied
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
-        return jsonify({"ok": False, "error": "bad_request", "message": "需要 JSON 请求体"}), 400
+        return jsonify({"ok": False, "error": "bad_request", "message": "请求参数格式不正确"}), 400
     current = load_todo_settings()
     merged = {
         "todo_for_supervisor": payload.get("todo_for_supervisor", current["todo_for_supervisor"]),
@@ -890,7 +890,7 @@ def api_browser_launch():
             "browser": Path(existing_state["browserExecutable"]).stem if existing_state.get("browserExecutable") else "未知",
             "pid": existing_state["pid"],
             "port": port,
-            "message": "浏览器已在运行，直接使用当前会话",
+            "message": "同步会话已在运行，已连接当前会话",
         })
 
     try:
@@ -913,7 +913,7 @@ def api_browser_launch():
             start_new_session=True,
         )
     except Exception as exc:
-        return jsonify({"error": f"启动浏览器失败: {exc}"}), 500
+        return jsonify({"error": f"启动同步会话失败：{exc}"}), 500
 
     time.sleep(3)
 
@@ -927,9 +927,9 @@ def api_browser_launch():
                 "browser": Path(recovered["browserExecutable"]).stem if recovered.get("browserExecutable") else "未知",
                 "pid": recovered["pid"],
                 "port": recovered["port"],
-                "message": "已自动连接到现有浏览器会话",
+                "message": "已自动连接到现有同步会话",
             })
-        return jsonify({"error": "浏览器启动后立即退出，请检查是否已有浏览器在运行"}), 500
+        return jsonify({"error": "同步会话启动异常，请检查是否已有登录窗口在运行"}), 500
 
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     write_browser_state(RUNTIME_DIR / "browser-state.json", {
@@ -959,7 +959,7 @@ def api_browser_launch():
         "browser": app_name,
         "pid": proc.pid,
         "port": port,
-        "message": f"{app_name} 已打开 DMS 系统，请在浏览器中手动登录",
+        "message": "已打开 DMS 登录页面，请手动完成登录",
     })
 
 
@@ -1450,7 +1450,7 @@ def _start_vip_scheduler() -> bool:
 @app.route("/api/vip/scheduler/start", methods=["POST"])
 def api_vip_scheduler_start():
     if _task_state["scheduler_running"]:
-        return jsonify({"ok": True, "message": "调度已在运行"})
+        return jsonify({"ok": True, "message": "定时等候已在运行"})
     _start_vip_scheduler()
     return jsonify({"ok": True, "message": "已启动定时等候（00:00 / 09:00）"})
 

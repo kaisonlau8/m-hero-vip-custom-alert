@@ -3,7 +3,7 @@
 {% block content %}
 <header class="ant-page-header">
   <div class="ant-page-header-heading">
-    <h1>浏览器会话与 VIP 任务</h1>
+    <h1>VIP 保养提醒与同步任务</h1>
   </div>
 </header>
 
@@ -12,29 +12,23 @@
     <div class="num" id="browser-status" style="color:{% if keepalive_info.need_login %}var(--ant-warning-text){% elif browser_ok %}var(--ant-success-text){% else %}var(--ant-error-text){% endif %};">
       {% if keepalive_info.need_login %}需重新登录{% elif browser_ok %}在线{% else %}离线{% endif %}
     </div>
-    <div class="label">浏览器会话</div>
+    <div class="label">同步会话</div>
   </div>
   <div class="stat">
     <div class="num" id="dms-status" style="color:{% if keepalive_info.need_login %}var(--ant-warning-text){% elif browser_ok %}var(--ant-success-text){% else %}var(--ant-warning-text){% endif %};">
       {% if keepalive_info.need_login %}需登录{% elif browser_ok %}已打开{% else %}未打开{% endif %}
     </div>
-    <div class="label">DMS 页面</div>
+    <div class="label">DMS 状态</div>
   </div>
   <div class="stat">
     <div class="num" id="keepalive-status" style="color:{% if keepalive_info.need_login %}var(--ant-warning-text){% elif keepalive_info.running %}var(--ant-success-text){% else %}var(--ant-error-text){% endif %};">
       {% if keepalive_info.need_login %}需重新登录{% elif keepalive_info.running %}已开启{% else %}未开启{% endif %}
     </div>
-    <div class="label" id="keepalive-detail">{% if keepalive_info.need_login %}请在浏览器中完成 DMS 登录{% else %}DMS 保活{% endif %}</div>
-  </div>
-  <div class="stat">
-    <div class="num" id="recorder-status" style="color:{% if recorder_info.running %}var(--ant-warning-text){% else %}var(--color-text-secondary){% endif %};">
-      {% if recorder_info.running %}录制中{% else %}空闲{% endif %}
-    </div>
-    <div class="label">浏览器录制</div>
+    <div class="label" id="keepalive-detail">{% if keepalive_info.need_login %}请重新完成 DMS 登录{% else %}DMS 保活{% endif %}</div>
   </div>
   <div class="stat">
     <div class="num" id="vip-count" data-af-placeholder-spin="sm"></div>
-    <div class="label">VIP 缓存人数</div>
+    <div class="label">VIP 客户数</div>
   </div>
   <div class="stat">
     <div class="num" id="sent-count" data-af-placeholder-spin="sm"></div>
@@ -58,24 +52,21 @@
 </div>
 
 <div class="ant-card">
-  <div class="ant-card-head"><h2 class="ant-card-head-title">浏览器管理</h2></div>
+  <div class="ant-card-head"><h2 class="ant-card-head-title">DMS 同步会话</h2></div>
   <div class="ant-card-body">
   <div id="browser-detail" class="ant-mb-2">
     {% if browser %}
-    <div class="tw ant-table-wrap ds-collapse" data-ds-title="浏览器属性"><table style="width:auto"><thead><tr><th>属性</th><th>内容</th></tr></thead><tbody>
-      <tr><td style="width:110px">浏览器</td><td>{{ Path(browser.browserExecutable).stem if browser.browserExecutable else '未知' }}</td></tr>
-      <tr><td>进程编号</td><td>{{ browser.pid }}</td></tr>
-      <tr><td>连接端口</td><td>{{ browser.port }}</td></tr>
+    <div class="tw ant-table-wrap ds-collapse" data-ds-title="会话详情"><table style="width:auto"><thead><tr><th>项目</th><th>状态</th></tr></thead><tbody>
+      <tr><td style="width:110px">会话状态</td><td><span class="ant-tag {{ 'ant-tag-warning' if keepalive_info.need_login else ('ant-tag-success' if browser_ok else 'ant-tag-error') }}" id="browser-badge">{% if keepalive_info.need_login %}需重新登录{% elif browser_ok %}在线{% else %}离线{% endif %}</span></td></tr>
       <tr><td>启动时间</td><td>{{ browser.startedAt or '未知' }}</td></tr>
-      <tr><td>状态</td><td><span class="ant-tag {{ 'ant-tag-warning' if keepalive_info.need_login else ('ant-tag-success' if browser_ok else 'ant-tag-error') }}" id="browser-badge">{% if keepalive_info.need_login %}需重新登录{% elif browser_ok %}在线{% else %}离线{% endif %}</span></td></tr>
     </tbody></table></div>
     {% else %}
-    <p class="muted" style="margin:0">尚未连接浏览器，请选择浏览器并启动登录。</p>
+    <p class="muted" style="margin:0">尚未建立 DMS 同步会话，请选择登录方式并启动登录。</p>
     {% endif %}
   </div>
 
   <div class="ant-flex ant-mb-2">
-    <label class="ant-form-item-label" for="browser-select" style="margin:0">选择浏览器</label>
+    <label class="ant-form-item-label" for="browser-select" style="margin:0">登录方式</label>
     <select class="ant-select" id="browser-select">
       {% for b in available_browsers %}
       {% if b.available %}
@@ -91,7 +82,7 @@
     {% endif %}
   </div>
   <p class="muted" id="browser-hint">
-    {% if keepalive_info.need_login %}DMS 需要重新登录，请在已打开的浏览器中完成登录。{% elif browser_ok %}浏览器在线，可正常同步数据。{% else %}点击「启动登录」后手动完成 DMS 登录。{% endif %}
+    {% if keepalive_info.need_login %}DMS 会话已失效，请在登录窗口重新完成登录。{% elif browser_ok %}同步会话在线，可正常同步数据。{% else %}点击「启动登录」后完成 DMS 登录。{% endif %}
   </p>
   </div>
 </div>
@@ -106,53 +97,10 @@
   </p>
   <div id="session-monitor-spin-host" class="ant-spin-nested-loading is-spinning">
     <div class="ant-spin-container">
-      <div class="tw ant-table-wrap ds-collapse" data-ds-title="登录事件"><table><thead><tr><th data-card-title>时间</th><th>状态</th><th>来源</th><th>页面</th><th>依据</th></tr></thead>
-        <tbody id="session-monitor-events" data-ds-skeleton><tr><td colspan="5" class="muted">加载中…</td></tr></tbody></table></div>
+      <div class="tw ant-table-wrap ds-collapse" data-ds-title="登录事件"><table><thead><tr><th data-card-title>时间</th><th>状态</th><th>检查方式</th><th>页面</th></tr></thead>
+        <tbody id="session-monitor-events" data-ds-skeleton><tr><td colspan="4" class="muted">加载中…</td></tr></tbody></table></div>
     </div>
   </div>
-  </div>
-</div>
-
-<div class="ant-card">
-  <div class="ant-card-head"><h2 class="ant-card-head-title">浏览器录制器</h2></div>
-  <div class="ant-card-body">
-  <p class="muted">用于录制 DMS 保养提醒页面的操作流程。</p>
-  <div class="ant-flex">
-    <input class="ant-input" id="recorder-name" type="text" placeholder="会话名（如 maintenance-reminder）" style="min-width:220px" value="maintenance-reminder">
-    <button id="btn-recorder-start" type="button" onclick="startRecorder(this)" class="ant-btn ant-btn-primary" {% if not browser_ok %}disabled{% endif %}><svg class="ai" aria-hidden="true"><use href="#i-play-circle"/></svg>开始录制</button>
-    <button id="btn-recorder-stop" type="button" onclick="stopRecorder(this)" class="ant-btn ant-btn-danger" {% if not recorder_info.running %}disabled{% endif %}><svg class="ai" aria-hidden="true"><use href="#i-stop"/></svg>停止录制</button>
-  </div>
-  <p class="muted ant-mt-2" id="recorder-detail">
-    {% if recorder_info.running %}正在录制中{% else %}未在录制。{% endif %}
-  </p>
-  {% if recordings %}
-  <h3 style="font-size:var(--ant-font-size-base);margin:var(--ant-space-3) 0 var(--ant-space-2)">最近录制</h3>
-  <div class="tw ant-table-wrap ds-collapse" data-ds-title="最近录制"><table><thead><tr><th data-card-title>会话</th><th>时间</th><th>事件数</th><th>摘要</th></tr></thead>
-    <tbody id="recordings-tbody">
-    {% for r in recordings %}
-    <tr>
-      <td><code>{{ r.name }}</code></td>
-      <td>{{ r.modified }}</td>
-      <td>{{ r.event_count }}</td>
-      <td>{% if r.has_summary %}有{% else %}—{% endif %}</td>
-    </tr>
-    {% endfor %}
-    </tbody></table></div>
-  {% endif %}
-  </div>
-</div>
-
-<div class="ant-card ds-collapse" data-ds-title="会话复用" data-ds-count="1">
-  <div class="ant-card-head"><h2 class="ant-card-head-title">会话复用</h2></div>
-  <div class="ant-card-body">
-  <p style="font-size:var(--ant-font-size-base);margin:0">
-    当前会话状态：
-    {% if session_shared %}
-    <span class="ant-tag ant-tag-success">共享会话</span>
-    {% else %}
-    <span class="ant-tag ant-tag-default">独立会话</span>
-    {% endif %}
-  </p>
   </div>
 </div>
 
@@ -168,7 +116,7 @@ function renderKeepaliveStatus() {
   if (keepaliveNeedLogin) {
     statusEl.textContent = '需重新登录';
     statusEl.style.color = 'var(--ant-warning-text)';
-    detailEl.textContent = '请在浏览器中完成 DMS 登录';
+    detailEl.textContent = '请重新完成 DMS 登录';
     return;
   }
   if (!keepaliveRunning) {
@@ -182,23 +130,6 @@ function renderKeepaliveStatus() {
   statusEl.textContent = '已开启';
   statusEl.style.color = 'var(--ant-success-text)';
   detailEl.textContent = keepaliveNextRefreshEpoch ? ('下次刷新 ' + secondsLeft + ' 秒') : '初始化中';
-}
-
-function renderRecorder(d) {
-  var rec = d.recorder || {};
-  var statusEl = document.getElementById('recorder-status');
-  var detailEl = document.getElementById('recorder-detail');
-  var startBtn = document.getElementById('btn-recorder-start');
-  var stopBtn = document.getElementById('btn-recorder-stop');
-  if (statusEl) {
-    statusEl.textContent = rec.running ? '录制中' : '空闲';
-    statusEl.style.color = rec.running ? 'var(--ant-warning-text)' : 'var(--color-text-secondary)';
-  }
-  if (detailEl) {
-    detailEl.textContent = rec.running ? '正在录制中' : '未在录制。';
-  }
-  if (startBtn && !startBtn.classList.contains('ant-btn-loading')) startBtn.disabled = !d.browser_ok || !!rec.running;
-  if (stopBtn && !stopBtn.classList.contains('ant-btn-loading')) stopBtn.disabled = !rec.running;
 }
 
 var VIP_ACTION_IDS = ['btn-vip-sync', 'btn-vip-crawl', 'btn-vip-pipeline', 'btn-vip-dry'];
@@ -248,7 +179,7 @@ function refreshVipStatus() {
     var parts = [];
     parts.push(d.task_running ? '任务执行中…' : '空闲');
     parts.push(d.scheduler_running ? '定时等候中' : '定时未启动');
-    if (d.latest_download) parts.push('最新文件 ' + d.latest_download);
+    if (d.latest_download) parts.push('已同步最新数据');
     if (d.sync_state && d.sync_state.synced_at) parts.push('上次同步 ' + d.sync_state.synced_at);
     if (d.last_error) parts.push('错误: ' + d.last_error);
     setVipDetail(parts.join(' · '), !!d.task_running);
@@ -272,7 +203,8 @@ function renderSessionMonitor(m) {
   var changedEl = document.getElementById('session-monitor-changed');
   var table = document.getElementById('session-monitor-events');
   if (!statusEl || !m) return;
-  var labels = {logged_in:'已登录', logged_out:'退出登录', missing:'无标签', offline:'浏览器离线', other:'其他'};
+  var labels = {logged_in:'已登录', logged_out:'退出登录', missing:'未打开页面', offline:'会话离线', other:'其他'};
+  var sourceLabels = {watchdog:'定时巡检', poll:'状态检查', 'hard-refresh':'会话保活', keepalive:'会话保活'};
   var status = (m.current && m.current.status) || 'other';
   statusEl.textContent = labels[status] || status;
   statusEl.style.color = status === 'logged_out' ? 'var(--ant-warning-text)' : (status === 'logged_in' ? 'var(--ant-success-text)' : 'var(--color-text-secondary)');
@@ -281,10 +213,10 @@ function renderSessionMonitor(m) {
   if (table) {
     var events = (m.recent || []).slice().reverse();
     table.innerHTML = events.length ? events.map(function (e) {
-      var page = (e.title || e.url || '').slice(0, 48);
-      var marks = (e.markers || []).join(', ');
-      return '<tr><td>' + (e.at || '') + '</td><td>' + (labels[e.status] || e.status) + '</td><td>' + (e.source || '') + '</td><td title="' + (e.url || '') + '">' + page + '</td><td>' + marks + '</td></tr>';
-    }).join('') : '<tr><td colspan="5" class="muted">尚无记录</td></tr>';
+      var page = (e.title || (e.status === 'logged_in' ? 'DMS 系统' : '—')).slice(0, 48);
+      var src = sourceLabels[e.source] || '状态检查';
+      return '<tr><td>' + (e.at || '') + '</td><td>' + (labels[e.status] || e.status) + '</td><td>' + src + '</td><td>' + page + '</td></tr>';
+    }).join('') : '<tr><td colspan="4" class="muted">尚无记录</td></tr>';
   }
   AntFeedback.setNestedSpin(document.getElementById('session-monitor-spin-host'), false);
 }
@@ -297,7 +229,6 @@ function refreshDashboardStatus() {
     keepaliveNeedLogin = !!(d.keepalive_info && d.keepalive_info.need_login);
     renderKeepaliveStatus();
     renderSessionMonitor(d.session_monitor || (d.keepalive_info && d.keepalive_info.session_monitor) || {});
-    renderRecorder(d);
     var browserStatus = document.getElementById('browser-status');
     var dmsStatus = document.getElementById('dms-status');
     var badge = document.getElementById('browser-badge');
@@ -327,9 +258,9 @@ function refreshDashboardStatus() {
     }
     if (hint) {
       if (keepaliveNeedLogin) {
-        hint.textContent = 'DMS 需要重新登录，请在已打开的浏览器中完成登录。';
+        hint.textContent = 'DMS 会话已失效，请在登录窗口重新完成登录。';
       } else if (d.browser_ok) {
-        hint.textContent = '浏览器在线，可正常同步数据。';
+        hint.textContent = '同步会话在线，可正常同步数据。';
       }
     }
   }).catch(function () {
@@ -337,7 +268,7 @@ function refreshDashboardStatus() {
       noteLoadError();
       AntFeedback.setNestedSpin(document.getElementById('session-monitor-spin-host'), false);
       var table = document.getElementById('session-monitor-events');
-      if (table) table.innerHTML = '<tr><td colspan="5" class="muted">状态加载失败</td></tr>';
+      if (table) table.innerHTML = '<tr><td colspan="4" class="muted">状态加载失败</td></tr>';
     }
   });
   refreshVipStatus();
@@ -356,7 +287,7 @@ function launchBrowser(btn) {
     body: JSON.stringify({browser: browser})
   }).then(readJson).then(function (res) {
     if (res.ok && res.d.launched) {
-      AntFeedback.flash('success', res.d.message || '浏览器已启动');
+      AntFeedback.flash('success', res.d.message || '同步会话已启动');
       location.reload();
       return;
     }
@@ -369,48 +300,15 @@ function launchBrowser(btn) {
 }
 
 function disconnectBrowser(btn) {
-  if (!confirm('确认断开浏览器连接？')) return;
+  if (!confirm('确认断开当前同步会话？')) return;
   AntFeedback.setButtonLoading(btn, true);
   fetch('/api/browser/disconnect', {method: 'POST'}).then(function (r) {
     if (!r.ok) throw new Error('disconnect failed');
-    AntFeedback.flash('success', '已断开浏览器连接');
+    AntFeedback.flash('success', '已断开同步会话');
     location.reload();
   }).catch(function () {
     AntFeedback.setButtonLoading(btn, false);
     AntFeedback.notification.error({ title: '断开失败', description: '请稍后重试。' });
-  });
-}
-
-function startRecorder(btn) {
-  var name = (document.getElementById('recorder-name').value || '').trim();
-  AntFeedback.setButtonLoading(btn, true);
-  fetch('/api/recorder/start', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({session_name: name})
-  }).then(readJson).then(function (res) {
-    if (res.ok && res.d.started) {
-      AntFeedback.flash('success', res.d.message || '已开始录制');
-      location.reload();
-      return;
-    }
-    AntFeedback.setButtonLoading(btn, false);
-    AntFeedback.notification.error({ title: '无法开始录制', description: res.d.error || '未知错误' });
-  }).catch(function () {
-    AntFeedback.setButtonLoading(btn, false);
-    AntFeedback.notification.error({ title: '无法开始录制', description: '网络异常，请稍后重试。' });
-  });
-}
-
-function stopRecorder(btn) {
-  if (!confirm('确认停止录制？')) return;
-  AntFeedback.setButtonLoading(btn, true);
-  fetch('/api/recorder/stop', {method: 'POST'}).then(readJson).then(function (res) {
-    AntFeedback.flash(res.ok ? 'success' : 'error', res.d.message || res.d.error || '已停止');
-    location.reload();
-  }).catch(function () {
-    AntFeedback.setButtonLoading(btn, false);
-    AntFeedback.notification.error({ title: '停止录制失败', description: '网络异常，请稍后重试。' });
   });
 }
 
