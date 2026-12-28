@@ -159,6 +159,25 @@ def _build_store_manager_index(directory: dict[str, Any] | None) -> tuple[dict[s
             by_code[code_k] = managers
         if name_k:
             by_name[name_k] = managers
+        for alias in store.get("aliases") or []:
+            ak = _norm_store_name(alias)
+            if ak and ak not in by_name:
+                by_name[ak] = managers
+    # 补充 m-hero-groups 门店映射（旧店编码/原始门店名 → 110 家标准门店售后负责人）
+    mappings = directory.get("store_mappings")
+    if isinstance(mappings, dict):
+        for raw_name, rec in mappings.items():
+            if not isinstance(rec, dict) or rec.get("status") != "mapped":
+                continue
+            tc = _norm_store_code(rec.get("target_code"))
+            if not tc or tc not in by_code:
+                continue
+            rc = _norm_store_code(rec.get("raw_code"))
+            if rc and rc not in by_code:
+                by_code[rc] = by_code[tc]
+            rn = _norm_store_name(raw_name)
+            if rn and rn not in by_name:
+                by_name[rn] = by_code[tc]
     return by_code, by_name
 
 
