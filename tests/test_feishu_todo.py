@@ -113,11 +113,13 @@ def _clean_todo_caches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     clear_token_cache()
     clear_permission_warning_cache()
     monkeypatch.setattr(mn, "SENT_TASKS_PATH", tmp_path / "sent_tasks.json")
+    monkeypatch.setattr(mn, "TODO_SETTINGS_PATH", tmp_path / "todo_settings.json")
     monkeypatch.setattr(mn.time, "sleep", lambda _s: None)
     monkeypatch.setenv("APP_ID", "cli_test_vip_app")
     monkeypatch.setenv("APP_SECRET", "test_secret_value")
     monkeypatch.setenv("FEISHU_TODO_ENABLED", "1")
     monkeypatch.setenv("VIP_PUBLIC_BASE_URL", "https://console.example.test/vip")
+    monkeypatch.delenv("VIP_DEV_ROLE", raising=False)
     yield
     clear_token_cache()
     clear_permission_warning_cache()
@@ -511,3 +513,349 @@ def test_feishu_card_callback_route_passes_task_code_to_async_worker(monkeypatch
             "task_code": "TK_CB_001",
         }
     ]
+
+
+# ---------------------------------------------------------------------------
+# 飞书待办创建配置（todo_for_supervisor / todo_for_store）+ Web UI + RBAC
+# ---------------------------------------------------------------------------
+
+
+def _sample_store_directory() -> dict[str, Any]:
+    return {
+        "synced_at": "2026-12-28 08:00:00",
+        "source": "m-hero-contacts",
+        "stores": [
+            {
+                "code": "D001",
+                "name": "猛士示例一号店",
+                "region": "华中区",
+                "supervisor": {"name": "督导甲", "phone": "13800000001", "open_id": "ou_sup_1"},
+                "service_manager": {"name": "门店联络人A", "phone": "13800001001", "open_id": "ou_store_1"},
+                "service_managers": [
+                    {"name": "门店联络人A", "phone": "13800001001", "open_id": "ou_store_1"},
+                    {"name": "门店联络人B", "phone": "13800001002", "open_id": "ou_store_2"},
+                    # 与督导甲同 open_id，验证去重不重复建待办
+                    {"name": "督导兼任", "phone": "13800000001", "open_id": "ou_sup_1"},
+                ],
+            },
+            {
+                "code": "D002",
+                "name": "猛士示例二号店",
+                "region": "华中区",
+                "supervisor": {"name": "督导甲", "phone": "13800000001", "open_id": "ou_sup_1"},
+                "service_managers": [
+                    {"name": "二号店联络人", "phone": "13800002001", "open_id": "ou_store_201"},
+                ],
+            },
+        ],
+        "regions": ["华中区"],
+    }
+
+
+def test_todo_settings_defaults_atomic_save_and_corrupt_fallback(tmp_path: Path):
+    cfg_path = tmp_path / "nested" / "todo_settings.json"
+    # 默认：督导开启、门店联络人关闭
+    assert mn.load_todo_settings(cfg_path) == {
+        "todo_for_supervisor": True,
+        "todo_for_store": False,
+    }
+
+    # 原子落盘并兼容字符串布尔值
+    saved = mn.save_todo_settings(
+        {"todo_for_supervisor": "false", "todo_for_store": "1"},
+        path=cfg_path,
+    )
+    assert saved == {"todo_for_supervisor": False, "todo_for_store": True}
+    assert cfg_path.exists()
+    assert not cfg_path.with_suffix(".json.tmp").exists()
+    assert mn.load_todo_settings(cfg_path) == {
+        "todo_for_supervisor": False,
+        "todo_for_store": True,
+    }
+
+    # 损坏 JSON 安全回退默认值
+    cfg_path.write_text("{broken json", encoding="utf-8")
+    assert mn.load_todo_settings(cfg_path) == {
+        "todo_for_supervisor": True,
+        "todo_for_store": False,
+    }
+
+
+def test_todo_for_supervisor_false_suppresses_supervisor_admin_national_todos_but_keeps_im(monkeypatch):
+    calls = _install_fake_feishu_http(monkeypatch)
+    sent_cards: list[str] = []
+
+    monkeypatch.setattr(mn, "send_card_message", lambda oid, card: sent_cards.append(oid) or {"message_id": f"om_{oid}"})
+    monkeypatch.setattr(
+        mn,
+        "upsert_tracking_from_task",
+        lambda item, t, dry_run=False: {"record_id": "rec_sup_off", "created": True, "status": "待提醒门店"},
+    )
+    monkeypatch.setattr(mn, "set_alert_triggered", lambda rid, message_id="": None)
+    monkeypatch.setattr(mn, "load_national_recipients", _sample_national)
+    monkeypatch.setattr(mn, "load_directory", _sample_store_directory)
+
+    mn.save_todo_settings({"todo_for_supervisor": False, "todo_for_store": False})
+    res = mn.notify_matches([_sample_match()], _sample_recipients(), dry_run=False)
+
+    assert res["sent"] == 1
+    assert res["todos_created"] == 0
+    assert res["todos_failed"] == 0
+    assert res["todo_settings"] == {"todo_for_supervisor": False, "todo_for_store": False}
+    # IM 卡片照常全部送达
+    assert sent_cards == ["ou_sup_1", "ou_adm_1", "ou_nat_1"]
+    assert all(r["todo_action"] == "disabled_by_config" for r in res["details"][0]["recipients"])
+    assert [c for c in calls if "/task/v2/tasks" in c["url"]] == []
+    stored = mn.load_sent_tasks()["tasks"]["TK202612280001"]
+    assert stored["recipients"] == ["督导甲", "管理员乙", "全国丙"]
+    assert "task_guids" not in stored
+
+
+def test_todo_for_store_enabled_creates_deduped_store_todos_and_completes_all_on_confirm(monkeypatch):
+    calls = _install_fake_feishu_http(monkeypatch)
+    sent_cards: list[str] = []
+
+    monkeypatch.setattr(mn, "send_card_message", lambda oid, card: sent_cards.append(oid) or {"message_id": f"om_{oid}"})
+    monkeypatch.setattr(
+        mn,
+        "upsert_tracking_from_task",
+        lambda item, t, dry_run=False: {"record_id": "rec_both_1", "created": True, "status": "待提醒门店"},
+    )
+    monkeypatch.setattr(mn, "set_alert_triggered", lambda rid, message_id="": None)
+    monkeypatch.setattr(mn, "load_national_recipients", _sample_national)
+    monkeypatch.setattr(mn, "load_directory", _sample_store_directory)
+
+    # 1) 督导 + 门店双开启：3 位非门店角色 + 2 位不重复门店联络人 = 5 条 Todo（ou_sup_1 去重不重复建）
+    mn.save_todo_settings({"todo_for_supervisor": True, "todo_for_store": True})
+    res = mn.notify_matches([_sample_match()], _sample_recipients(), dry_run=False)
+
+    assert res["sent"] == 1
+    assert res["todos_created"] == 5
+    assert res["todos_failed"] == 0
+    assert sent_cards == ["ou_sup_1", "ou_adm_1", "ou_nat_1"]
+
+    task_posts = [c for c in calls if c["method"] == "POST" and "/task/v2/tasks" in c["url"]]
+    assert len(task_posts) == 5
+    assignees = [c["body"]["members"][0]["id"] for c in task_posts]
+    assert assignees == ["ou_sup_1", "ou_adm_1", "ou_nat_1", "ou_store_1", "ou_store_2"]
+
+    # 门店待办标题遵循「VIP维保跟进：{store_name} {plate/vin}」
+    store_todo_body = task_posts[3]["body"]
+    assert store_todo_body["summary"] == "VIP维保跟进：猛士示例一号店 鄂A00001"
+    assert store_todo_body["due"]["timestamp"] == parse_due_ms("2026-12-31")
+    assert "门店联络人" in store_todo_body["description"]
+
+    # sent_tasks.json 同时记录督导与门店 task_guids
+    stored = mn.load_sent_tasks()["tasks"]["TK202612280001"]
+    assert set(stored["task_guids"].keys()) == {"ou_sup_1", "ou_adm_1", "ou_nat_1", "ou_store_1", "ou_store_2"}
+
+    # 2) 督导点击「已提醒门店」回调 -> 所有关联待办（含督导 + 门店联络人）全部自动完成
+    import feishu_client
+    import tracking_bitable
+
+    monkeypatch.setattr(tracking_bitable, "mark_store_reminded", lambda rid, confirmer_open_id="": None)
+    monkeypatch.setattr(feishu_client, "patch_card_message", lambda mid, card: None)
+
+    wc._async_mark_store_reminded(
+        "rec_both_1",
+        open_id="ou_sup_1",
+        message_id="om_ou_sup_1",
+        card={"header": {"title": {"tag": "plain_text", "content": "done"}}},
+        task_code="TK202612280001",
+    )
+
+    patch_calls = [c for c in calls if c["method"] == "PATCH" and "/task/v2/tasks/" in c["url"]]
+    assert len(patch_calls) == 5
+    stored_after = mn.load_sent_tasks()["tasks"]["TK202612280001"]
+    assert len(stored_after["completed_task_guids"]) == 5
+
+
+def test_store_only_todo_mode_matches_by_name_uses_vin_fallback_and_completes_via_record_id(monkeypatch):
+    calls = _install_fake_feishu_http(monkeypatch)
+    monkeypatch.setattr(mn, "send_card_message", lambda oid, card: {"message_id": f"om_{oid}"})
+    monkeypatch.setattr(
+        mn,
+        "upsert_tracking_from_task",
+        lambda item, t, dry_run=False: {"record_id": "rec_store_only", "created": True, "status": "待提醒门店"},
+    )
+    monkeypatch.setattr(mn, "set_alert_triggered", lambda rid, message_id="": None)
+    monkeypatch.setattr(mn, "load_national_recipients", lambda: [])
+    monkeypatch.setattr(mn, "load_directory", _sample_store_directory)
+
+    # 无 store_code、无 plate：按 store_name 回退匹配 D002，标题使用 VIN
+    match = _sample_match(
+        task_code="TK_STORE_ONLY",
+        store_code="",
+        store_name="猛士示例二号店",
+        plate="",
+        vin="TESTVIN0000000002",
+    )
+    res = mn.notify_matches(
+        [match],
+        _sample_recipients(),
+        dry_run=False,
+        todo_settings={"todo_for_supervisor": False, "todo_for_store": True},
+    )
+    assert res["sent"] == 1
+    assert res["todos_created"] == 1
+    task_posts = [c for c in calls if c["method"] == "POST" and "/task/v2/tasks" in c["url"]]
+    assert len(task_posts) == 1
+    assert task_posts[0]["body"]["members"] == [{"id": "ou_store_201", "type": "user", "role": "assignee"}]
+    assert task_posts[0]["body"]["summary"] == "VIP维保跟进：猛士示例二号店 TESTVIN0000000002"
+
+    # 即使回调仅带 record_id（task_code 为空），仍可反查并自动完成门店待办
+    close_res = mn.complete_todos_for_confirmation(
+        task_code="",
+        record_id="rec_store_only",
+        confirmer_open_id="ou_sup_1",
+    )
+    assert close_res["ok"] is True
+    assert len(close_res["completed"]) == 1
+
+
+def test_dry_run_and_test_phone_isolation_with_todo_for_store_enabled(monkeypatch):
+    calls = _install_fake_feishu_http(monkeypatch)
+    monkeypatch.setattr(mn, "load_directory", _sample_store_directory)
+    monkeypatch.setattr(mn, "load_national_recipients", _sample_national)
+    monkeypatch.setattr(
+        mn,
+        "upsert_tracking_from_task",
+        lambda item, t, dry_run=False: {"record_id": "rec_iso", "created": True, "status": "待提醒门店"},
+    )
+    monkeypatch.setattr(mn, "set_alert_triggered", lambda rid, message_id="": None)
+
+    # 1) dry_run 即使开启 todo_for_store 也不调 HTTP 且不落盘
+    res_dry = mn.notify_matches(
+        [_sample_match()],
+        _sample_recipients(),
+        dry_run=True,
+        todo_settings={"todo_for_supervisor": True, "todo_for_store": True},
+    )
+    assert res_dry["todos_created"] == 0
+    assert calls == []
+    assert not mn.SENT_TASKS_PATH.exists()
+
+    # 2) test_phone 模式绝不给门店联络人建待办，且不污染 sent_tasks.json
+    monkeypatch.setattr(mn, "resolve_phone_to_open_id", lambda phone: "ou_test_only")
+    monkeypatch.setattr(mn, "send_card_message", lambda oid, card: {"message_id": "om_test"})
+    res_test = mn.notify_matches(
+        [_sample_match()],
+        _sample_recipients(),
+        dry_run=False,
+        test_phone="13800009999",
+        todo_settings={"todo_for_supervisor": True, "todo_for_store": True},
+    )
+    assert res_test["todos_created"] == 1
+    task_posts = [c for c in calls if c["method"] == "POST" and "/task/v2/tasks" in c["url"]]
+    assert [c["body"]["members"][0]["id"] for c in task_posts] == ["ou_test_only"]
+    assert not mn.SENT_TASKS_PATH.exists()
+
+
+def test_web_todo_settings_routes_ui_persistence_and_rbac(monkeypatch):
+    import directory_sync
+
+    monkeypatch.setattr(directory_sync, "load_directory", _sample_store_directory)
+    monkeypatch.setattr(directory_sync, "load_sync_state", lambda: {"synced_at": "2026-12-28 08:00:00", "store_count": 2, "region_count": 1})
+    monkeypatch.setattr(directory_sync, "national_rows_for_page", lambda: [])
+
+    client = wc.app.test_client()
+
+    # 1) 默认 GET /api/todo-settings & GET /contacts
+    r_get = client.get("/api/todo-settings")
+    assert r_get.status_code == 200
+    assert r_get.get_json() == {
+        "ok": True,
+        "todo_for_supervisor": True,
+        "todo_for_store": False,
+    }
+
+    r_page = client.get("/contacts")
+    assert r_page.status_code == 200
+    html = r_page.get_data(as_text=True)
+    assert "飞书待办创建配置" in html
+    assert 'action="/contacts/todo-settings"' in html
+    assert "给督导创建待办" in html
+    assert "给门店联络人创建待办" in html
+
+    # 2) POST /contacts/todo-settings 表单持久化（关闭督导、开启门店）
+    r_form = client.post(
+        "/contacts/todo-settings",
+        data={"todo_for_store": "1"},
+        follow_redirects=False,
+    )
+    assert r_form.status_code == 303
+    assert "/contacts" in r_form.headers["Location"]
+    assert mn.load_todo_settings() == {
+        "todo_for_supervisor": False,
+        "todo_for_store": True,
+    }
+
+    # 3) POST /api/todo-settings 支持局部更新及非法请求体 400
+    assert client.post("/api/todo-settings", data="not-json", content_type="text/plain").status_code == 400
+    r_api = client.post("/api/todo-settings", json={"todo_for_supervisor": True})
+    assert r_api.status_code == 200
+    assert r_api.get_json() == {
+        "ok": True,
+        "todo_for_supervisor": True,
+        "todo_for_store": True,
+    }
+
+    # 4) 开发角色非 admin -> 页面只读且写接口 403
+    for role in ("supervisor", "readonly_admin", "user"):
+        monkeypatch.setenv("VIP_DEV_ROLE", role)
+        page_ro = client.get("/contacts").get_data(as_text=True)
+        assert "只读（仅管理员可修改）" in page_ro
+        assert 'action="/contacts/todo-settings"' not in page_ro
+        assert client.post("/contacts/todo-settings", data={"todo_for_store": "1"}).status_code == 403
+        r_api_403 = client.post("/api/todo-settings", json={"todo_for_store": False})
+        assert r_api_403.status_code == 403
+        assert r_api_403.get_json()["error"] == "forbidden"
+
+    # 5) 真实 mhero_auth 中间件开启（mode="on"）：仅 admin 可写，supervisor/readonly_admin/user 必 403
+    monkeypatch.delenv("VIP_DEV_ROLE", raising=False)
+    auth = wc.app.extensions["mhero_auth"]
+    monkeypatch.setattr(auth.cfg, "mode", "on")
+    monkeypatch.setattr(auth.cfg, "session_secret", "s" * 48)
+    monkeypatch.setattr(auth.cfg, "base_url", "https://vip.example.invalid")
+    monkeypatch.setattr(auth.cfg, "issuer", "https://sso.example.invalid")
+    monkeypatch.setattr(auth.cfg, "client_id", "cid")
+    monkeypatch.setattr(auth.cfg, "client_secret", "csec")
+
+    def _cookie_for(name: str, role: str, ga: bool = False) -> str:
+        return auth._sign({
+            "app": "vip",
+            "sub": name,
+            "name": name,
+            "dn": name,
+            "em": "",
+            "role": role,
+            "exp": auth.cfg.clock() + 3600,
+            "rv": auth.cfg.clock() + 3600,
+            "ap": ["vip"],
+            "ga": ga,
+            "gr": role == "readonly_admin",
+            "iat": auth.cfg.clock(),
+        })
+
+    for role in ("supervisor", "readonly_admin", "user"):
+        client.set_cookie(auth.cfg.cookie_name, _cookie_for(f"u_{role}", role))
+        assert client.post("/contacts/todo-settings", data={"todo_for_store": "1"}).status_code == 403
+        assert client.post("/api/todo-settings", json={"todo_for_store": False}).status_code == 403
+        if role in ("supervisor", "readonly_admin"):
+            r_ro = client.get("/contacts")
+            assert r_ro.status_code == 200
+            assert 'action="/contacts/todo-settings"' not in r_ro.get_data(as_text=True)
+            assert client.get("/api/todo-settings").status_code == 200
+
+    # admin 认证通过：GET 可编辑，POST 表单和 API 均成功
+    client.set_cookie(auth.cfg.cookie_name, _cookie_for("adm1", "admin", ga=True))
+    r_adm_page = client.get("/contacts")
+    assert r_adm_page.status_code == 200
+    assert 'action="/contacts/todo-settings"' in r_adm_page.get_data(as_text=True)
+    r_adm_post = client.post("/api/todo-settings", json={"todo_for_supervisor": False, "todo_for_store": True})
+    assert r_adm_post.status_code == 200
+    assert r_adm_post.get_json() == {
+        "ok": True,
+        "todo_for_supervisor": False,
+        "todo_for_store": True,
+    }

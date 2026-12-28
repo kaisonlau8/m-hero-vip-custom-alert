@@ -13,7 +13,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from flask import Flask, jsonify, redirect, render_template, request, send_from_directory, url_for
+from flask import Flask, abort, g, jsonify, redirect, render_template, request, send_from_directory, url_for
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PLUGIN_ROOT = SCRIPT_DIR.parent
@@ -671,9 +671,41 @@ def dashboard():
     )
 
 
+def _can_edit_todo_settings() -> bool:
+    sess = getattr(g, "mhero_session", None)
+    if sess is None:
+        return True
+    if getattr(sess, "via", "") == "auth-off":
+        dev_role = (os.getenv("VIP_DEV_ROLE") or "admin").strip().lower()
+        return dev_role == "admin"
+    return getattr(sess, "role", "") == "admin"
+
+
+def _require_todo_admin(*, as_json: bool = False):
+    if _can_edit_todo_settings():
+        return None
+    msg = "权限不足：仅管理员可修改飞书待办创建配置"
+    if as_json:
+        return jsonify({"ok": False, "error": "forbidden", "message": msg}), 403
+    abort(403, description=msg)
+
+
+def _format_todo_settings_saved_msg(saved: dict[str, bool]) -> str:
+    sup = bool(saved.get("todo_for_supervisor"))
+    store = bool(saved.get("todo_for_store"))
+    if sup and store:
+        return "已保存飞书待办配置：给督导创建待办、给门店联络人创建待办"
+    if sup:
+        return "已保存飞书待办配置：仅给督导创建待办"
+    if store:
+        return "已保存飞书待办配置：仅给门店联络人创建待办"
+    return "已保存飞书待办配置：暂不创建飞书待办（仅发送飞书卡片提醒）"
+
+
 @app.route("/contacts")
 def contacts_page():
     from directory_sync import load_directory, load_sync_state, national_rows_for_page
+    from match_and_notify import load_todo_settings
 
     directory = load_directory()
     store_list = []
@@ -694,9 +726,52 @@ def contacts_page():
         store_list=store_list,
         national_list=national_rows_for_page(),
         sync_state=load_sync_state(),
+        todo_settings=load_todo_settings(),
+        can_edit_todo_settings=_can_edit_todo_settings(),
         sync_ok=request.args.get("sync_ok") == "1",
         sync_message=request.args.get("sync_msg", ""),
     )
+
+
+@app.route("/contacts/todo-settings", methods=["POST"])
+def contacts_todo_settings():
+    denied = _require_todo_admin(as_json=False)
+    if denied is not None:
+        return denied
+    from match_and_notify import save_todo_settings
+
+    saved = save_todo_settings(
+        {
+            "todo_for_supervisor": bool(request.form.get("todo_for_supervisor")),
+            "todo_for_store": bool(request.form.get("todo_for_store")),
+        }
+    )
+    return redirect(
+        url_for("contacts_page", sync_ok="1", sync_msg=_format_todo_settings_saved_msg(saved)),
+        code=303,
+    )
+
+
+@app.route("/api/todo-settings", methods=["GET", "POST"])
+def api_todo_settings():
+    from match_and_notify import load_todo_settings, save_todo_settings
+
+    if request.method == "GET":
+        return jsonify({"ok": True, **load_todo_settings()})
+
+    denied = _require_todo_admin(as_json=True)
+    if denied is not None:
+        return denied
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"ok": False, "error": "bad_request", "message": "需要 JSON 请求体"}), 400
+    current = load_todo_settings()
+    merged = {
+        "todo_for_supervisor": payload.get("todo_for_supervisor", current["todo_for_supervisor"]),
+        "todo_for_store": payload.get("todo_for_store", current["todo_for_store"]),
+    }
+    saved = save_todo_settings(merged)
+    return jsonify({"ok": True, **saved})
 
 
 @app.route("/contacts/sync", methods=["POST"])

@@ -15,7 +15,11 @@ PLUGIN_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 from bitable_sync import load_recipients_list, load_vip_cache  # noqa: E402
-from directory_sync import load_national_recipients, national_level_matches  # noqa: E402
+from directory_sync import (  # noqa: E402
+    load_directory,
+    load_national_recipients,
+    national_level_matches,
+)
 from feishu_client import (  # noqa: E402
     build_vip_alert_card,
     resolve_phone_to_open_id,
@@ -33,7 +37,143 @@ from tracking_bitable import (  # noqa: E402
 ensure_beijing_tz()
 
 SENT_TASKS_PATH = PLUGIN_ROOT / "data" / "sent_tasks.json"
+TODO_SETTINGS_PATH = PLUGIN_ROOT / "config" / "todo_settings.json"
+DEFAULT_TODO_SETTINGS = {
+    "todo_for_supervisor": True,
+    "todo_for_store": False,
+}
 _SENT_TASKS_LOCK = threading.Lock()
+_TODO_SETTINGS_LOCK = threading.Lock()
+
+
+def _coerce_bool(value: Any, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("1", "true", "yes", "on"):
+            return True
+        if low in ("0", "false", "no", "off", ""):
+            return False
+    return default
+
+
+def normalize_todo_settings(raw: Any = None) -> dict[str, bool]:
+    """规范化飞书待办创建对象配置（默认：督导开启、门店联络人关闭）。"""
+    try:
+        from mhero_auth.feishu_todo import normalize_todo_config
+
+        return normalize_todo_config(
+            raw,
+            default_supervisor=DEFAULT_TODO_SETTINGS["todo_for_supervisor"],
+            default_store=DEFAULT_TODO_SETTINGS["todo_for_store"],
+        )
+    except (ImportError, AttributeError):
+        pass
+
+    src = raw if isinstance(raw, dict) else {}
+    return {
+        "todo_for_supervisor": _coerce_bool(
+            src.get("todo_for_supervisor"),
+            DEFAULT_TODO_SETTINGS["todo_for_supervisor"],
+        ),
+        "todo_for_store": _coerce_bool(
+            src.get("todo_for_store"),
+            DEFAULT_TODO_SETTINGS["todo_for_store"],
+        ),
+    }
+
+
+def load_todo_settings(path: Path | None = None) -> dict[str, bool]:
+    target = Path(path) if path is not None else TODO_SETTINGS_PATH
+    if not target.exists():
+        return normalize_todo_settings(None)
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except Exception:
+        return normalize_todo_settings(None)
+    return normalize_todo_settings(data)
+
+
+def save_todo_settings(data: Any, path: Path | None = None) -> dict[str, bool]:
+    target = Path(path) if path is not None else TODO_SETTINGS_PATH
+    normalized = normalize_todo_settings(data)
+    payload = {
+        **normalized,
+        "updated_at": beijing_strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    with _TODO_SETTINGS_LOCK:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_suffix(".json.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        tmp.replace(target)
+    return normalized
+
+
+def _norm_store_code(value: Any) -> str:
+    return "".join(str(value or "").split()).upper()
+
+
+def _norm_store_name(value: Any) -> str:
+    return "".join(str(value or "").split()).casefold()
+
+
+def _build_store_manager_index(directory: dict[str, Any] | None) -> tuple[dict[str, list[dict[str, str]]], dict[str, list[dict[str, str]]]]:
+    by_code: dict[str, list[dict[str, str]]] = {}
+    by_name: dict[str, list[dict[str, str]]] = {}
+    if not isinstance(directory, dict):
+        return by_code, by_name
+    for store in directory.get("stores") or []:
+        if not isinstance(store, dict):
+            continue
+        if str(store.get("status") or "active").strip().lower() == "retired":
+            continue
+        raw_mgrs = store.get("service_managers")
+        if not isinstance(raw_mgrs, list) or not raw_mgrs:
+            single = store.get("service_manager")
+            raw_mgrs = [single] if isinstance(single, dict) else []
+        managers: list[dict[str, str]] = []
+        seen_keys: set[str] = set()
+        for m in raw_mgrs:
+            if not isinstance(m, dict):
+                continue
+            oid = str(m.get("open_id") or "").strip()
+            name = str(m.get("name") or "").strip()
+            phone = str(m.get("phone") or "").strip()
+            if not oid and not phone:
+                continue
+            key = oid or phone
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            managers.append({"name": name, "phone": phone, "open_id": oid})
+        if not managers:
+            continue
+        code_k = _norm_store_code(store.get("code"))
+        name_k = _norm_store_name(store.get("name"))
+        if code_k:
+            by_code[code_k] = managers
+        if name_k:
+            by_name[name_k] = managers
+    return by_code, by_name
+
+
+def _lookup_store_managers(
+    item: dict[str, Any],
+    by_code: dict[str, list[dict[str, str]]],
+    by_name: dict[str, list[dict[str, str]]],
+) -> list[dict[str, str]]:
+    code_k = _norm_store_code(item.get("store_code"))
+    if code_k and code_k in by_code:
+        return by_code[code_k]
+    name_k = _norm_store_name(item.get("store_name"))
+    if name_k and name_k in by_name:
+        return by_name[name_k]
+    return []
 
 
 def load_sent_tasks() -> dict[str, Any]:
@@ -105,9 +245,15 @@ def build_vip_todo_payload(item: dict[str, Any], *, role: str) -> dict[str, str]
     ).strip()
     vip_level = str(item.get("vip_level") or "").strip()
     store_name = str(item.get("store_name") or "").strip()
-    meta_parts = [p for p in (vip_level, store_name) if p]
-    meta = f"（{' · '.join(meta_parts)}）" if meta_parts else ""
-    summary = f"VIP 保养提醒：{customer_name}{meta}" if customer_name else f"VIP 保养提醒{meta}"
+    if role == "store":
+        store_label = store_name or str(item.get("store_code") or "").strip()
+        vehicle_id = str(item.get("plate") or item.get("vin") or "").strip()
+        target_part = " ".join(p for p in (store_label, vehicle_id) if p)
+        summary = f"VIP维保跟进：{target_part}" if target_part else "VIP维保跟进"
+    else:
+        meta_parts = [p for p in (vip_level, store_name) if p]
+        meta = f"（{' · '.join(meta_parts)}）" if meta_parts else ""
+        summary = f"VIP 保养提醒：{customer_name}{meta}" if customer_name else f"VIP 保养提醒{meta}"
 
     fields = (
         ("客户姓名", "name"),
@@ -136,6 +282,8 @@ def build_vip_todo_payload(item: dict[str, Any], *, role: str) -> dict[str, str]
     ]
     if role == "supervisor":
         lines.append("操作指引：请电话提醒门店跟进，完成后在飞书卡片点击「已提醒门店」完成闭环。")
+    elif role == "store":
+        lines.append("操作指引：请门店联络人及时跟进该 VIP 客户维保预约与进店接待服务。")
     elif role == "national":
         lines.append("角色说明：全国抄送提醒，同步知晓与督办。")
     else:
@@ -365,9 +513,25 @@ def notify_matches(
     dry_run: bool = False,
     test_phone: str | None = None,
     todo_client: Any = None,
+    todo_settings: dict[str, bool] | None = None,
 ) -> dict:
     sent_store = load_sent_tasks()
     already = sent_store.setdefault("tasks", {})
+    todo_cfg = (
+        normalize_todo_settings(todo_settings)
+        if todo_settings is not None
+        else load_todo_settings()
+    )
+    todo_for_supervisor = bool(todo_cfg["todo_for_supervisor"])
+    todo_for_store = bool(todo_cfg["todo_for_store"])
+    store_by_code: dict[str, list[dict[str, str]]] = {}
+    store_by_name: dict[str, list[dict[str, str]]] = {}
+    if todo_for_store:
+        try:
+            store_by_code, store_by_name = _build_store_manager_index(load_directory())
+        except Exception as exc:  # noqa: BLE001
+            print(f"[todo-warn] 加载门店目录失败（跳过门店待办）: {exc}")
+
     client = (
         None
         if dry_run
@@ -384,6 +548,7 @@ def notify_matches(
         "failed": 0,
         "todos_created": 0,
         "todos_failed": 0,
+        "todo_settings": dict(todo_cfg),
         "dry_run": dry_run,
         "details": [],
     }
@@ -462,6 +627,7 @@ def notify_matches(
         )
         task_guids: dict[str, str] = {}
         tracking_records: dict[str, dict[str, str]] = {}
+        todo_assigned_oids: set[str] = set()
 
         for t in targets:
             role = _normalize_role(t)
@@ -521,12 +687,14 @@ def notify_matches(
             send_attempts += 1
 
             if dry_run:
+                if todo_for_supervisor and oid:
+                    todo_assigned_oids.add(oid)
                 detail["recipients"].append(
                     {
                         "name": rname,
                         "role": role,
                         "action": "dry_run",
-                        "todo_action": "dry_run",
+                        "todo_action": "dry_run" if todo_for_supervisor else "disabled_by_config",
                         "has_button": is_supervisor_role(role) and bool(tracking_record_id or dry_run),
                     }
                 )
@@ -542,35 +710,45 @@ def notify_matches(
                 ok_any = True
                 message_id = resp.get("message_id") or ""
                 print(f"[sent] {code} → {rname}({role})")
-                todo_res = _upsert_vip_todo(
-                    client,
-                    item,
-                    open_id=oid,
-                    role=role,
-                    existing_task_guid="" if test_targets else existing_task_guids.get(oid, ""),
-                    test_mode=bool(test_targets),
-                )
                 rec_detail: dict[str, Any] = {
                     "name": rname,
                     "role": role,
                     "action": "sent",
                     "message_id": message_id,
                 }
-                if todo_res is not None:
-                    rec_detail["todo_action"] = todo_res.action
-                    if todo_res.ok and todo_res.task_guid:
-                        rec_detail["task_guid"] = todo_res.task_guid
-                        result["todos_created"] += 1
-                        if not test_targets:
-                            task_guids[oid] = todo_res.task_guid
-                            if is_supervisor_role(role) and tracking_record_id:
-                                tracking_records[tracking_record_id] = {
-                                    "open_id": oid,
-                                    "task_guid": todo_res.task_guid,
-                                }
-                    elif not todo_res.ok and todo_res.action not in ("disabled", "skipped", "dry_run"):
-                        result["todos_failed"] += 1
-                        rec_detail["todo_error"] = todo_res.error
+                if not test_targets and is_supervisor_role(role) and tracking_record_id:
+                    tracking_records[tracking_record_id] = {
+                        "open_id": oid,
+                        "task_guid": "",
+                    }
+                if todo_for_supervisor:
+                    if oid:
+                        todo_assigned_oids.add(oid)
+                    todo_res = _upsert_vip_todo(
+                        client,
+                        item,
+                        open_id=oid,
+                        role=role,
+                        existing_task_guid="" if test_targets else existing_task_guids.get(oid, ""),
+                        test_mode=bool(test_targets),
+                    )
+                    if todo_res is not None:
+                        rec_detail["todo_action"] = todo_res.action
+                        if todo_res.ok and todo_res.task_guid:
+                            rec_detail["task_guid"] = todo_res.task_guid
+                            result["todos_created"] += 1
+                            if not test_targets:
+                                task_guids[oid] = todo_res.task_guid
+                                if is_supervisor_role(role) and tracking_record_id:
+                                    tracking_records[tracking_record_id] = {
+                                        "open_id": oid,
+                                        "task_guid": todo_res.task_guid,
+                                    }
+                        elif not todo_res.ok and todo_res.action not in ("disabled", "skipped", "dry_run"):
+                            result["todos_failed"] += 1
+                            rec_detail["todo_error"] = todo_res.error
+                else:
+                    rec_detail["todo_action"] = "disabled_by_config"
                 detail["recipients"].append(rec_detail)
                 if is_supervisor_role(role) and tracking_record_id:
                     try:
@@ -618,12 +796,14 @@ def notify_matches(
                 card = build_vip_alert_card(item, role="admin", tracking_record_id="")
                 send_attempts += 1
                 if dry_run:
+                    if todo_for_supervisor and oid:
+                        todo_assigned_oids.add(oid)
                     detail["recipients"].append(
                         {
                             "name": rname,
                             "role": "national",
                             "action": "dry_run",
-                            "todo_action": "dry_run",
+                            "todo_action": "dry_run" if todo_for_supervisor else "disabled_by_config",
                             "has_button": False,
                         }
                     )
@@ -633,29 +813,34 @@ def notify_matches(
                 if resp:
                     ok_any = True
                     print(f"[sent] {code} 全国抄送 → {rname}")
-                    todo_res = _upsert_vip_todo(
-                        client,
-                        item,
-                        open_id=oid,
-                        role="national",
-                        existing_task_guid=existing_task_guids.get(oid, ""),
-                        test_mode=False,
-                    )
                     nat_detail: dict[str, Any] = {
                         "name": rname,
                         "role": "national",
                         "action": "sent",
                         "message_id": resp.get("message_id") or "",
                     }
-                    if todo_res is not None:
-                        nat_detail["todo_action"] = todo_res.action
-                        if todo_res.ok and todo_res.task_guid:
-                            nat_detail["task_guid"] = todo_res.task_guid
-                            result["todos_created"] += 1
-                            task_guids[oid] = todo_res.task_guid
-                        elif not todo_res.ok and todo_res.action not in ("disabled", "skipped", "dry_run"):
-                            result["todos_failed"] += 1
-                            nat_detail["todo_error"] = todo_res.error
+                    if todo_for_supervisor:
+                        if oid:
+                            todo_assigned_oids.add(oid)
+                        todo_res = _upsert_vip_todo(
+                            client,
+                            item,
+                            open_id=oid,
+                            role="national",
+                            existing_task_guid=existing_task_guids.get(oid, ""),
+                            test_mode=False,
+                        )
+                        if todo_res is not None:
+                            nat_detail["todo_action"] = todo_res.action
+                            if todo_res.ok and todo_res.task_guid:
+                                nat_detail["task_guid"] = todo_res.task_guid
+                                result["todos_created"] += 1
+                                task_guids[oid] = todo_res.task_guid
+                            elif not todo_res.ok and todo_res.action not in ("disabled", "skipped", "dry_run"):
+                                result["todos_failed"] += 1
+                                nat_detail["todo_error"] = todo_res.error
+                    else:
+                        nat_detail["todo_action"] = "disabled_by_config"
                     detail["recipients"].append(nat_detail)
                 else:
                     print(f"[fail] {code} 全国抄送 → {rname}")
@@ -663,6 +848,59 @@ def notify_matches(
                         {"name": rname, "role": "national", "action": "failed"}
                     )
                 time.sleep(0.35)
+
+        if need_send and send_attempts and not test_targets and todo_for_store:
+            store_mgrs = _lookup_store_managers(item, store_by_code, store_by_name)
+            store_todo_entries: list[dict[str, Any]] = []
+            for mgr in store_mgrs:
+                mgr_name = str(mgr.get("name") or "门店联络人").strip()
+                mgr_oid = str(mgr.get("open_id") or "").strip()
+                mgr_phone = str(mgr.get("phone") or "").strip()
+                if not mgr_oid and mgr_phone and not dry_run:
+                    try:
+                        mgr_oid = resolve_phone_to_open_id(mgr_phone) or ""
+                    except Exception as exc:  # noqa: BLE001
+                        print(f"[todo-warn] 门店联络人手机号解析失败 ({mgr_name}): {exc}")
+                if not mgr_oid:
+                    continue
+                if mgr_oid in todo_assigned_oids:
+                    store_todo_entries.append(
+                        {"name": mgr_name, "open_id": mgr_oid, "role": "store", "todo_action": "skip_duplicate"}
+                    )
+                    continue
+                todo_assigned_oids.add(mgr_oid)
+                if dry_run:
+                    store_todo_entries.append(
+                        {"name": mgr_name, "open_id": mgr_oid, "role": "store", "todo_action": "dry_run"}
+                    )
+                    continue
+                if not ok_any:
+                    continue
+                todo_res = _upsert_vip_todo(
+                    client,
+                    item,
+                    open_id=mgr_oid,
+                    role="store",
+                    existing_task_guid=existing_task_guids.get(mgr_oid, ""),
+                    test_mode=False,
+                )
+                entry_info: dict[str, Any] = {
+                    "name": mgr_name,
+                    "open_id": mgr_oid,
+                    "role": "store",
+                }
+                if todo_res is not None:
+                    entry_info["todo_action"] = todo_res.action
+                    if todo_res.ok and todo_res.task_guid:
+                        entry_info["task_guid"] = todo_res.task_guid
+                        result["todos_created"] += 1
+                        task_guids[mgr_oid] = todo_res.task_guid
+                    elif not todo_res.ok and todo_res.action not in ("disabled", "skipped", "dry_run"):
+                        result["todos_failed"] += 1
+                        entry_info["todo_error"] = todo_res.error
+                store_todo_entries.append(entry_info)
+            if store_todo_entries:
+                detail["store_todos"] = store_todo_entries
 
         if already_sent:
             detail["status"] = "skipped_sent_tracking_refreshed"
@@ -688,7 +926,7 @@ def notify_matches(
                 }
                 if merged_guids:
                     entry_payload["task_guids"] = merged_guids
-                if tracking_records:
+                if tracking_records and merged_guids:
                     entry_payload["tracking_records"] = tracking_records
                 already[code] = entry_payload
             result["sent"] += 1
