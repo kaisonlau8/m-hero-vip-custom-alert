@@ -29,7 +29,7 @@
   </div>
 </div>
 
-<div class="ant-card">
+<div class="ant-card ant-card-table">
   <div class="ant-card-head"><h2 class="ant-card-head-title">门店列表 <span class="ant-card-head-sub">{{ store_list | length }} 家</span></h2></div>
   <div class="ant-card-body">
   <div class="tw ant-table-wrap"><table data-ds-primary><thead><tr><th>店代码</th><th data-card-title>店名称</th><th>区域</th><th>督导</th><th>售后负责人</th></tr></thead>
@@ -61,12 +61,12 @@
       <div class="ant-form-item"><label class="ant-form-item-label" for="np">手机号</label>
         <div class="ant-form-item-control"><input class="ant-input" id="np" name="phone" required placeholder="飞书手机号"></div></div>
       <div class="ant-form-item"><span class="ant-form-item-label">客户级别</span>
-        <div class="ant-form-item-control ant-flex">
+        <div class="ant-form-item-control ant-flex" style="min-height:var(--ant-control-height);align-items:center;">
           <label class="ant-checkbox"><input type="checkbox" name="levels" value="S级"> S级</label>
           <label class="ant-checkbox"><input type="checkbox" name="levels" value="A级"> A级</label>
           <label class="ant-checkbox"><input type="checkbox" name="levels" value="B级"> B级</label>
         </div></div>
-      <div class="ant-form-item" style="margin-bottom:0"><button type="submit" class="ant-btn ant-btn-primary"><svg class="ai" aria-hidden="true"><use href="#i-plus"/></svg>新增/更新</button></div>
+      <div class="ant-form-item"><button type="submit" class="ant-btn ant-btn-primary"><svg class="ai" aria-hidden="true"><use href="#i-plus"/></svg>新增/更新</button></div>
     </div>
   </form>
   <div class="tw ant-table-wrap ant-mt-3"><table><thead><tr><th data-card-title>姓名</th><th>手机号</th><th>客户级别</th><th>解析</th><th>操作</th></tr></thead>
