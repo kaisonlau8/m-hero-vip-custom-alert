@@ -40,7 +40,7 @@ SENT_TASKS_PATH = PLUGIN_ROOT / "data" / "sent_tasks.json"
 TODO_SETTINGS_PATH = PLUGIN_ROOT / "config" / "todo_settings.json"
 DEFAULT_TODO_SETTINGS = {
     "todo_for_supervisor": True,
-    "todo_for_store": False,
+    "todo_for_store": True,
 }
 _SENT_TASKS_LOCK = threading.Lock()
 _TODO_SETTINGS_LOCK = threading.Lock()
@@ -61,7 +61,7 @@ def _coerce_bool(value: Any, default: bool) -> bool:
 
 
 def normalize_todo_settings(raw: Any = None) -> dict[str, bool]:
-    """规范化飞书待办创建对象配置（默认：督导开启、门店联络人关闭）。"""
+    """规范化飞书待办创建对象配置（默认：督导与门店联络人均开启）。"""
     try:
         from mhero_auth.feishu_todo import normalize_todo_config
 

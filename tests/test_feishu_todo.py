@@ -110,10 +110,13 @@ def _sample_national() -> list[dict[str, Any]]:
 
 @pytest.fixture(autouse=True)
 def _clean_todo_caches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import directory_sync
+
     clear_token_cache()
     clear_permission_warning_cache()
     monkeypatch.setattr(mn, "SENT_TASKS_PATH", tmp_path / "sent_tasks.json")
     monkeypatch.setattr(mn, "TODO_SETTINGS_PATH", tmp_path / "todo_settings.json")
+    monkeypatch.setattr(directory_sync, "DIRECTORY_PATH", tmp_path / "store_directory.json")
     monkeypatch.setattr(mn.time, "sleep", lambda _s: None)
     monkeypatch.setenv("APP_ID", "cli_test_vip_app")
     monkeypatch.setenv("APP_SECRET", "test_secret_value")
@@ -554,30 +557,30 @@ def _sample_store_directory() -> dict[str, Any]:
 
 def test_todo_settings_defaults_atomic_save_and_corrupt_fallback(tmp_path: Path):
     cfg_path = tmp_path / "nested" / "todo_settings.json"
-    # 默认：督导开启、门店联络人关闭
+    # 默认：督导与门店联络人均开启
     assert mn.load_todo_settings(cfg_path) == {
         "todo_for_supervisor": True,
-        "todo_for_store": False,
+        "todo_for_store": True,
     }
 
     # 原子落盘并兼容字符串布尔值
     saved = mn.save_todo_settings(
-        {"todo_for_supervisor": "false", "todo_for_store": "1"},
+        {"todo_for_supervisor": "false", "todo_for_store": "0"},
         path=cfg_path,
     )
-    assert saved == {"todo_for_supervisor": False, "todo_for_store": True}
+    assert saved == {"todo_for_supervisor": False, "todo_for_store": False}
     assert cfg_path.exists()
     assert not cfg_path.with_suffix(".json.tmp").exists()
     assert mn.load_todo_settings(cfg_path) == {
         "todo_for_supervisor": False,
-        "todo_for_store": True,
+        "todo_for_store": False,
     }
 
     # 损坏 JSON 安全回退默认值
     cfg_path.write_text("{broken json", encoding="utf-8")
     assert mn.load_todo_settings(cfg_path) == {
         "todo_for_supervisor": True,
-        "todo_for_store": False,
+        "todo_for_store": True,
     }
 
 
@@ -766,7 +769,7 @@ def test_web_todo_settings_routes_ui_persistence_and_rbac(monkeypatch):
     assert r_get.get_json() == {
         "ok": True,
         "todo_for_supervisor": True,
-        "todo_for_store": False,
+        "todo_for_store": True,
     }
 
     r_page = client.get("/contacts")
