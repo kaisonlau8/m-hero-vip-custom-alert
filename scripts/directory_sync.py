@@ -201,7 +201,62 @@ def records_to_stores(records: list[dict]) -> tuple[list[dict], list[str]]:
     return stores, missing
 
 
+_LIVE_DIR_CACHE: dict[str, Any] = {"sig": None, "data": None}
+
+
+def _file_sig(raw_path: str) -> tuple[str, int, int] | None:
+    p = str(raw_path or "").strip()
+    if not p:
+        return None
+    try:
+        fp = Path(p).expanduser()
+        st = fp.stat()
+        if not fp.is_file():
+            return None
+        return (str(fp), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _load_live_contacts_directory() -> dict | None:
+    """当 MHERO_CONTACTS_EXPORT_PATH 存在时，按 mtime 实时热读猛士联络人共享目录与门店分群。"""
+    _, _, export_file = _contacts_config()
+    c_sig = _file_sig(export_file)
+    if c_sig is None:
+        return None
+    g_sig = _file_sig(os.getenv("MHERO_GROUPS_EXPORT_PATH", "").strip())
+    sig = (c_sig, g_sig)
+    if _LIVE_DIR_CACHE.get("sig") == sig and isinstance(_LIVE_DIR_CACHE.get("data"), dict):
+        return dict(_LIVE_DIR_CACHE["data"])
+    try:
+        payload = json.loads(Path(c_sig[0]).read_text(encoding="utf-8"))
+        if not isinstance(payload, dict) or not isinstance(payload.get("stores"), list):
+            return None
+        groups_snap = _load_groups_snapshot()
+        stores, _ = _convert_contacts_payload(payload, groups_snap, resolve_missing=False)
+        if not stores:
+            return None
+        regions = sorted({normalize_region(s["region"]) for s in stores if s.get("region")})
+        out: dict[str, Any] = {
+            "synced_at": str(payload.get("synced_at") or ""),
+            "source": "m-hero-contacts",
+            "stores": stores,
+            "regions": regions,
+        }
+        if groups_snap:
+            out["segments"] = groups_snap.get("segments") or []
+            out["store_mappings"] = groups_snap.get("store_mappings") or {}
+        _LIVE_DIR_CACHE["sig"] = sig
+        _LIVE_DIR_CACHE["data"] = out
+        return dict(out)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def load_directory() -> dict:
+    live = _load_live_contacts_directory()
+    if live is not None:
+        return live
     if not DIRECTORY_PATH.exists():
         return {"stores": [], "regions": []}
     with open(DIRECTORY_PATH, "r", encoding="utf-8") as f:
@@ -229,14 +284,29 @@ def load_directory() -> dict:
 
 
 def load_sync_state() -> dict:
-    if not SYNC_STATE_PATH.exists():
-        return {}
-    try:
-        with open(SYNC_STATE_PATH, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    state: dict[str, Any] = {}
+    if SYNC_STATE_PATH.exists():
+        try:
+            with open(SYNC_STATE_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                state = dict(data)
+        except Exception:
+            state = {}
+    live = _load_live_contacts_directory()
+    if live is not None:
+        live_ts = str(live.get("synced_at") or "")
+        if not state or (live_ts and live_ts >= str(state.get("synced_at") or "")):
+            state.update(
+                {
+                    "ok": True,
+                    "source": "m-hero-contacts",
+                    "synced_at": live_ts,
+                    "store_count": len(live.get("stores") or []),
+                    "region_count": len(live.get("regions") or []),
+                }
+            )
+    return state
 
 
 def _normalize_contact_person(raw: Any, *, resolve_missing: bool = True) -> dict[str, str]:
@@ -310,9 +380,12 @@ def _load_groups_snapshot() -> dict[str, Any]:
     return {}
 
 
-def fetch_stores_from_contacts(*, resolve_missing: bool = True) -> tuple[list[dict], list[str]]:
-    payload = _fetch_contacts_payload()
-    groups_snap = _load_groups_snapshot()
+def _convert_contacts_payload(
+    payload: dict[str, Any],
+    groups_snap: dict[str, Any],
+    *,
+    resolve_missing: bool = True,
+) -> tuple[list[dict], list[str]]:
     groups_by_code = {
         str(s.get("code") or "").strip(): s
         for s in (groups_snap.get("stores") or [])
@@ -359,6 +432,12 @@ def fetch_stores_from_contacts(*, resolve_missing: bool = True) -> tuple[list[di
             }
         )
     return stores, missing
+
+
+def fetch_stores_from_contacts(*, resolve_missing: bool = True) -> tuple[list[dict], list[str]]:
+    payload = _fetch_contacts_payload()
+    groups_snap = _load_groups_snapshot()
+    return _convert_contacts_payload(payload, groups_snap, resolve_missing=resolve_missing)
 
 
 def sync_directory() -> dict:
