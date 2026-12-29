@@ -80,6 +80,7 @@ _mhero_auth_init(
     default_mode="off",
     public_paths=["/feishu/card"],
     public_get_paths=["/healthz", "/ds/brand/*", "/favicon.ico"],
+    userbar=True,
 )
 
 
