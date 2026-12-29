@@ -53,3 +53,11 @@ def test_dashboard_uses_clean_business_copy_without_dms_browser_controls(monkeyp
     assert "保养数据状态" in visible
     assert "保养任务数" in visible
     assert "VIP 客户数" in visible
+    assert 'href="#i-eye"' in visible
+    for forbidden_sym in ("→", "⚠️", "🚨", "🔴"):
+        assert forbidden_sym not in visible
+
+    contacts_html = client.get("/contacts").get_data(as_text=True)
+    contacts_visible = contacts_html.split("<body", 1)[1].split("<script>", 1)[0]
+    for forbidden in ("▼", "▾", "→", "⚠️", "🚨", "🔴", "Playwright", "Chromium", "SQLite", "JSON"):
+        assert forbidden not in contacts_visible
