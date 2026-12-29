@@ -109,7 +109,7 @@
 </div>
 
 {% if can_edit_todo_settings %}
-<div class="vip-modal-mask" id="vip-nat-modal" role="dialog" aria-modal="true" aria-labelledby="vip-nat-modal-title">
+<div class="vip-modal-mask modal-root" id="vip-nat-modal" role="dialog" aria-modal="true" aria-labelledby="vip-nat-modal-title">
   <div class="vip-modal-dialog">
     <div class="vip-modal-head">
       <h3 id="vip-nat-modal-title">新增全国收件人</h3>
@@ -154,7 +154,7 @@
   </div>
 </div>
 
-<div class="vip-modal-mask" id="vip-nat-del-modal" role="dialog" aria-modal="true" aria-labelledby="vip-nat-del-title">
+<div class="vip-modal-mask modal-root" id="vip-nat-del-modal" role="dialog" aria-modal="true" aria-labelledby="vip-nat-del-title">
   <div class="vip-modal-dialog is-sm">
     <div class="vip-modal-head">
       <h3 id="vip-nat-del-title">确认删除全国收件人</h3>
@@ -200,6 +200,10 @@
     });
   }
   function syncScrollLock() {
+    if (window.MheroModalLock && typeof window.MheroModalLock.sync === 'function') {
+      window.MheroModalLock.sync();
+      return;
+    }
     var anyOpen = (modal && modal.classList.contains('is-open')) || (delModal && delModal.classList.contains('is-open'));
     document.body.style.overflow = anyOpen ? 'hidden' : '';
     document.documentElement.style.overflow = anyOpen ? 'hidden' : '';
