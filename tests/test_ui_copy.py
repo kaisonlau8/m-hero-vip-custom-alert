@@ -59,8 +59,10 @@ def test_dashboard_uses_clean_business_copy_without_dms_browser_controls(monkeyp
 
     contacts_html = client.get("/contacts").get_data(as_text=True)
     contacts_visible = contacts_html.split("<body", 1)[1].split("<script>", 1)[0]
-    for forbidden in ("▼", "▾", "→", "⚠️", "🚨", "🔴", "Playwright", "Chromium", "SQLite", "JSON"):
+    for forbidden in ("▼", "▾", "→", "⚠️", "🚨", "🔴", "Playwright", "Chromium", "SQLite", "JSON", "vip-todo-settings-form", 'action="/contacts/todo-settings"'):
         assert forbidden not in contacts_visible
+    assert "前往通知管理" in contacts_visible
+    assert 'href="/notifications"' in contacts_visible
 
     base_html = (web_console.PLUGIN_ROOT / "templates" / "base.html").read_text(encoding="utf-8")
     assert ".vip-nav { display: flex; gap: var(--ant-space-1); flex: 0 1 auto; min-width: 0; }" in base_html
@@ -68,15 +70,59 @@ def test_dashboard_uses_clean_business_copy_without_dms_browser_controls(monkeyp
 
 
 def test_vip_notifications_management_page_and_api(tmp_path, monkeypatch):
+    import directory_sync
+    import match_and_notify as mn
+
+    rules_file = tmp_path / "vip_notify_rules.json"
+    monkeypatch.setattr(mn, "NOTIFY_RULES_PATH", rules_file)
+    monkeypatch.setattr(mn, "TODO_SETTINGS_PATH", tmp_path / "todo_settings.json")
     if web_console._vip_notify_store is not None:
-        monkeypatch.setattr(web_console._vip_notify_store, "path", tmp_path / "vip_notify_rules.json")
+        monkeypatch.setattr(web_console._vip_notify_store, "path", rules_file)
+    monkeypatch.setattr(directory_sync, "load_directory", lambda: {"stores": [{"code": "D001", "name": "武汉示范店"}]})
+    monkeypatch.setattr(
+        directory_sync,
+        "national_rows_for_page",
+        lambda: [{"name": "全国总", "phone": "138****0001", "levels": ["S级"], "resolved": True}],
+    )
+
     client = web_console.app.test_client()
     r = client.get("/notifications")
     assert r.status_code == 200
     html = r.get_data(as_text=True)
-    assert "通知管理" in html
-    assert "VIP 客户保养招揽跟进提醒" in html
-    assert "▼" not in html and "▾" not in html
+    visible = html.split("<body", 1)[1].split("<script>", 1)[0]
+    assert "通知管理" in visible
+    assert "VIP 客户保养招揽跟进提醒" in visible
+    assert "收件目录与执行节奏" in visible
+    assert 'id="hc-extra-top-slot"' in html
+    assert html.count('id="vip-contacts-linkage-card"') == 1
+    assert "管理门店联系人与全国收件人" in visible
+    assert "全国总（S级）" in visible
+    for forbidden in ("▼", "▾", "→", "SQLite", "JSON", "open_id", "（系统自动同步）"):
+        assert forbidden not in visible
+
+    # 验证共享占位符校验与安全测试发送防群发拦截
+    assert (
+        client.post(
+            "/api/notifications/rules",
+            json={
+                "id": "vip_maintenance_due",
+                "name": "非法占位符",
+                "trigger_type": "vip_task_matched",
+                "delivery_mode": "notify",
+                "recipient_roles": ["supervisor"],
+                "title_template": "VIP {未知占位符}",
+                "body_template": "门店：{门店名称}",
+            },
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            "/api/notifications/test",
+            json={"rule_id": "vip_maintenance_due", "dry_run": False, "test_phone": ""},
+        ).status_code
+        == 400
+    )
 
     save_r = client.post(
         "/api/notifications/rules",
@@ -91,4 +137,6 @@ def test_vip_notifications_management_page_and_api(tmp_path, monkeypatch):
         },
     )
     assert save_r.status_code == 200
-    assert save_r.get_json()["ok"] is True
+    save_json = save_r.get_json()
+    assert save_json["ok"] is True
+    assert isinstance(save_json.get("audit"), list) and len(save_json["audit"]) >= 1

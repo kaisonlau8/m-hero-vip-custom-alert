@@ -29,33 +29,11 @@
 
 <div class="ant-card">
   <div class="ant-card-head">
-    <h2 class="ant-card-head-title">飞书待办创建配置</h2>
-    {% if not can_edit_todo_settings %}
-    <span class="ant-tag ant-tag-default">只读（仅管理员可修改）</span>
-    {% endif %}
+    <h2 class="ant-card-head-title">提醒规则与飞书待办设置</h2>
+    <a class="ant-btn ant-btn-sm ant-btn-primary" href="/notifications">前往通知管理</a>
   </div>
   <div class="ant-card-body">
-  <p class="muted" style="margin-bottom:12px">关闭对应项仅跳过待办创建，不影响飞书提醒；督导确认后自动完成关联待办。</p>
-  {% if can_edit_todo_settings %}
-  <form method="post" action="/contacts/todo-settings" data-af-submit id="vip-todo-settings-form">
-    <div class="ant-form-row" style="align-items:center;gap:16px">
-      <div class="ant-form-item" style="margin-bottom:0">
-        <div class="ant-form-item-control ant-flex" style="min-height:var(--ant-control-height);align-items:center;gap:16px;flex-wrap:wrap">
-          <label class="ant-checkbox"><input type="checkbox" name="todo_for_supervisor" value="1" {% if todo_settings.todo_for_supervisor %}checked{% endif %}> 给督导创建待办</label>
-          <label class="ant-checkbox"><input type="checkbox" name="todo_for_store" value="1" {% if todo_settings.todo_for_store %}checked{% endif %}> 给门店联络人创建待办</label>
-        </div>
-      </div>
-      <div class="ant-form-item" style="margin-bottom:0">
-        <button type="submit" class="ant-btn ant-btn-primary"><svg class="ai" aria-hidden="true"><use href="#i-save"/></svg>保存配置</button>
-      </div>
-    </div>
-  </form>
-  {% else %}
-  <div class="ant-flex" style="align-items:center;gap:16px;flex-wrap:wrap">
-    <span>给督导创建待办：{% if todo_settings.todo_for_supervisor %}<span class="ant-tag ant-tag-success">已开启</span>{% else %}<span class="ant-tag ant-tag-default">已关闭</span>{% endif %}</span>
-    <span>给门店联络人创建待办：{% if todo_settings.todo_for_store %}<span class="ant-tag ant-tag-success">已开启</span>{% else %}<span class="ant-tag ant-tag-default">已关闭</span>{% endif %}</span>
-  </div>
-  {% endif %}
+  <p class="muted" style="margin:0">适用客户级别、飞书通知与飞书待办下发方式、收件角色及消息模板均统一在「通知管理」页面维护；督导确认「已提醒门店」后将自动完成关联待办。</p>
   </div>
 </div>
 

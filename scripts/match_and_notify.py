@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -25,6 +26,7 @@ from feishu_client import (  # noqa: E402
     heroclaw_context,
     resolve_phone_to_open_id,
     send_card_message,
+    send_text_message,
 )
 from import_excel import import_maintenance_reminder_xlsx  # noqa: E402
 from time_utils import beijing_strftime, ensure_beijing_tz  # noqa: E402
@@ -548,6 +550,63 @@ def _normalize_role(recipient: dict) -> str:
     return "admin"
 
 
+def vip_scope_matches(scope: str | None, vip_level: str | None) -> bool:
+    """判断客户 VIP 级别是否命中通知管理中配置的适用 VIP 级别范围。"""
+    raw = str(scope or "").strip()
+    if not raw or raw in ("全部", "全部级别", "不限", "*", "ALL", "all"):
+        return True
+    level = str(vip_level or "").strip()
+    if not level:
+        return False
+    tokens = [tok.strip() for tok in re.split(r"[,，、;/|\s]+", raw) if tok.strip()]
+    if not tokens:
+        return True
+    if national_level_matches(tokens, level):
+        return True
+    level_low = level.lower()
+    for tok in tokens:
+        tok_low = tok.lower()
+        if tok_low == level_low or tok_low in level_low:
+            return True
+    return False
+
+
+def _render_vip_rule_message(
+    item: dict[str, Any],
+    *,
+    role: str,
+    vip_rule: dict[str, Any] | None,
+    tracking_record_id: str = "",
+    dry_run: bool = False,
+) -> tuple[dict[str, Any], bool, str]:
+    """根据通知管理规则渲染 VIP 卡片或纯文本内容。"""
+    card = build_vip_alert_card(
+        item,
+        role=role,
+        tracking_record_id=(
+            tracking_record_id
+            if tracking_record_id
+            else ("dry_run" if dry_run and is_supervisor_role(role) else "")
+        )
+        if is_supervisor_role(role)
+        else "",
+    )
+    use_text_msg = False
+    text_msg = ""
+    if vip_rule is not None and render_template_text is not None:
+        c_title = render_template_text(vip_rule.get("title_template", ""), item, system_id="vip")
+        c_body = render_template_text(vip_rule.get("body_template", ""), item, system_id="vip")
+        if vip_rule.get("msg_format") == "text":
+            use_text_msg = True
+            text_msg = f"{c_title}\n{c_body}".strip() if c_title else c_body
+        else:
+            if c_title:
+                card["header"]["title"]["content"] = c_title
+            if c_body and card.get("elements") and isinstance(card["elements"][0].get("text"), dict):
+                card["elements"][0]["text"]["content"] = c_body
+    return card, use_text_msg, text_msg
+
+
 def notify_matches(
     matches: list[dict],
     recipients: list[dict],
@@ -568,6 +627,12 @@ def notify_matches(
     todo_for_store = bool(todo_cfg["todo_for_store"])
     send_im_notify = True
     vip_rule = None
+    vip_roles_set: set[str] = set()
+    vip_d_mode = "both"
+    vip_scope = ""
+    allow_store_role = False
+    allow_national = True
+    custom_recipients_list: list[dict[str, str]] = []
     n_store = get_vip_notify_store()
     if n_store is not None and n_store.path.exists():
         vip_rule = n_store.primary_rule_for_trigger("vip_task_matched")
@@ -575,6 +640,7 @@ def notify_matches(
             return {
                 "matched": len(matches),
                 "skipped_sent": 0,
+                "skipped_by_scope": 0,
                 "skipped_no_recipient": 0,
                 "tracking_upserted": 0,
                 "to_send": 0,
@@ -587,19 +653,35 @@ def notify_matches(
                 "disabled_by_notify_rule": True,
                 "details": [],
             }
-        d_mode = str(vip_rule.get("delivery_mode") or "both")
-        send_im_notify = d_mode in ("notify", "both")
+        vip_d_mode = str(vip_rule.get("delivery_mode") or "both")
+        send_im_notify = vip_d_mode in ("notify", "both")
+        vip_roles_set = set(vip_rule.get("recipient_roles") or [])
+        vip_scope = str((vip_rule.get("trigger_params") or {}).get("vip_scope") or "").strip()
+        allow_store_role = "store" in vip_roles_set
+        allow_national = (not vip_roles_set) or ("national" in vip_roles_set)
+        custom_recipients_list = [
+            {
+                "name": str(cr.get("name") or "额外接收人").strip(),
+                "phone": str(cr.get("phone") or "").strip(),
+                "open_id": str(cr.get("open_id") or "").strip(),
+                "levels": [],
+                "_is_custom": True,
+            }
+            for cr in (vip_rule.get("custom_recipients") or [])
+            if isinstance(cr, dict) and (cr.get("phone") or cr.get("open_id"))
+        ]
         if todo_settings is None:
-            roles_set = set(vip_rule.get("recipient_roles") or [])
-            todo_for_supervisor = (d_mode in ("todo", "both")) and bool(roles_set & {"supervisor", "national", "admin"})
-            todo_for_store = (d_mode in ("todo", "both")) and ("store" in roles_set)
+            todo_for_supervisor = (vip_d_mode in ("todo", "both")) and bool(
+                vip_roles_set & {"supervisor", "national", "admin"}
+            )
+            todo_for_store = (vip_d_mode in ("todo", "both")) and allow_store_role
     store_by_code: dict[str, list[dict[str, str]]] = {}
     store_by_name: dict[str, list[dict[str, str]]] = {}
-    if todo_for_store:
+    if todo_for_store or (vip_rule is not None and allow_store_role):
         try:
             store_by_code, store_by_name = _build_store_manager_index(load_directory())
         except Exception as exc:  # noqa: BLE001
-            print(f"[todo-warn] 加载门店目录失败（跳过门店待办）: {exc}")
+            print(f"[todo-warn] 加载门店目录失败（跳过门店提醒/待办）: {exc}")
 
     client = (
         None
@@ -610,6 +692,7 @@ def notify_matches(
     result = {
         "matched": len(matches),
         "skipped_sent": 0,
+        "skipped_by_scope": 0,
         "skipped_no_recipient": 0,
         "tracking_upserted": 0,
         "to_send": 0,
@@ -622,7 +705,10 @@ def notify_matches(
         "details": [],
     }
 
-    if not recipients and not test_phone:
+    has_non_regional_rule_targets = (
+        vip_rule is not None and (allow_store_role or allow_national or bool(custom_recipients_list))
+    )
+    if not recipients and not test_phone and not has_non_regional_rule_targets:
         raise RuntimeError("无提醒人，请先同步多维表格「VIP 超级提醒」")
 
     test_targets: list[dict] = []
@@ -643,6 +729,22 @@ def notify_matches(
         code = item["task_code"]
         already_sent = code in already
 
+        if vip_rule is not None and not test_targets:
+            if not vip_scope_matches(vip_scope, item.get("vip_level")):
+                result["skipped_by_scope"] += 1
+                result["details"].append(
+                    {
+                        "task_code": code,
+                        "vin": item["vin"],
+                        "name": item.get("name"),
+                        "region": item.get("region"),
+                        "vip_level": item.get("vip_level"),
+                        "status": "skipped_by_scope",
+                        "recipients": [],
+                    }
+                )
+                continue
+
         if test_targets:
             targets = test_targets
         else:
@@ -651,8 +753,26 @@ def notify_matches(
                 region=item.get("region") or "",
                 vip_level=item.get("vip_level") or "",
             )
+            if vip_rule is not None and vip_roles_set:
+                targets = [t for t in targets if _normalize_role(t) in vip_roles_set]
 
-        if not targets:
+        nat_candidates_pre: list[dict[str, Any]] = []
+        store_mgrs_pre: list[dict[str, str]] = []
+        if vip_rule is not None and not test_targets:
+            if allow_national:
+                nat_candidates_pre.extend(load_national_recipients())
+            nat_candidates_pre.extend(custom_recipients_list)
+            if allow_store_role or todo_for_store:
+                store_mgrs_pre = _lookup_store_managers(item, store_by_code, store_by_name)
+            has_eligible_nat = any(
+                p.get("_is_custom") or national_level_matches(p.get("levels"), str(item.get("vip_level") or "").strip())
+                for p in nat_candidates_pre
+            )
+            has_any_recipient = bool(targets) or has_eligible_nat or bool(store_mgrs_pre)
+        else:
+            has_any_recipient = bool(targets)
+
+        if not has_any_recipient:
             result["skipped_no_recipient"] += 1
             result["details"].append(
                 {
@@ -742,24 +862,13 @@ def notify_matches(
                 )
                 continue
 
-            card = build_vip_alert_card(
+            card, use_text_msg, text_msg = _render_vip_rule_message(
                 item,
                 role=role,
-                tracking_record_id=(
-                    tracking_record_id
-                    if tracking_record_id
-                    else ("dry_run" if dry_run and is_supervisor_role(role) else "")
-                )
-                if is_supervisor_role(role)
-                else "",
+                vip_rule=vip_rule,
+                tracking_record_id=tracking_record_id,
+                dry_run=dry_run,
             )
-            if vip_rule is not None and render_template_text is not None:
-                c_title = render_template_text(vip_rule.get("title_template", ""), item, system_id="vip")
-                c_body = render_template_text(vip_rule.get("body_template", ""), item, system_id="vip")
-                if c_title:
-                    card["header"]["title"]["content"] = c_title
-                if c_body and card.get("elements") and isinstance(card["elements"][0].get("text"), dict):
-                    card["elements"][0]["text"]["content"] = c_body
             send_attempts += 1
 
             if dry_run:
@@ -781,86 +890,94 @@ def notify_matches(
                 )
                 continue
 
-            if send_im_notify:
-                with heroclaw_context(
-                    scene=(vip_rule["name"] if vip_rule else "VIP 客户保养招揽跟进提醒"),
-                    rule_id=(vip_rule["id"] if vip_rule else "vip_maintenance_due"),
-                    recipient_name=rname,
-                    recipient_role=role,
-                    region=str(item.get("region") or ""),
-                    store_code=str(item.get("store_code") or ""),
-                    store_name=str(item.get("store_name") or ""),
-                    biz_key=code,
-                ):
-                    resp = send_card_message(oid, card)
-            else:
-                resp = {"message_id": ""}
-            if resp:
-                ok_any = True
-                message_id = resp.get("message_id") or ""
-                print(f"[sent] {code} → {rname}({role})")
-                rec_detail: dict[str, Any] = {
-                    "name": rname,
-                    "role": role,
-                    "action": "sent",
-                    "message_id": message_id,
-                }
-                if not test_targets and is_supervisor_role(role) and tracking_record_id:
-                    tracking_records[tracking_record_id] = {
-                        "open_id": oid,
-                        "task_guid": "",
-                    }
-                if todo_for_supervisor:
-                    if oid:
-                        todo_assigned_oids.add(oid)
-                    todo_res = _upsert_vip_todo(
-                        client,
-                        item,
-                        open_id=oid,
-                        role=role,
-                        existing_task_guid="" if test_targets else existing_task_guids.get(oid, ""),
-                        test_mode=bool(test_targets),
-                    )
-                    if todo_res is not None:
-                        rec_detail["todo_action"] = todo_res.action
-                        if todo_res.ok and todo_res.task_guid:
-                            rec_detail["task_guid"] = todo_res.task_guid
-                            result["todos_created"] += 1
-                            if not test_targets:
-                                task_guids[oid] = todo_res.task_guid
-                                if is_supervisor_role(role) and tracking_record_id:
-                                    tracking_records[tracking_record_id] = {
-                                        "open_id": oid,
-                                        "task_guid": todo_res.task_guid,
-                                    }
-                        elif not todo_res.ok and todo_res.action not in ("disabled", "skipped", "dry_run"):
-                            result["todos_failed"] += 1
-                            rec_detail["todo_error"] = todo_res.error
+            with heroclaw_context(
+                system_id="vip",
+                scene=(vip_rule["name"] if vip_rule else "VIP 客户保养招揽跟进提醒"),
+                rule_id=(vip_rule["id"] if vip_rule else "vip_maintenance_due"),
+                recipient_name=rname,
+                recipient_role=role,
+                region=str(item.get("region") or ""),
+                store_code=str(item.get("store_code") or ""),
+                store_name=str(item.get("store_name") or ""),
+                biz_key=code,
+            ):
+                if send_im_notify:
+                    resp = send_text_message(oid, text_msg) if use_text_msg else send_card_message(oid, card)
                 else:
-                    rec_detail["todo_action"] = "disabled_by_config"
-                detail["recipients"].append(rec_detail)
-                if is_supervisor_role(role) and tracking_record_id:
-                    try:
-                        set_alert_triggered(tracking_record_id, message_id=message_id)
-                    except Exception as e:
-                        print(f"[tracking-trigger-fail] {code}: {e}")
-            else:
-                print(f"[fail] {code} → {rname}({role})")
-                detail["recipients"].append(
-                    {"name": rname, "role": role, "action": "failed"}
-                )
+                    resp = {"message_id": ""}
+                if resp:
+                    ok_any = True
+                    message_id = resp.get("message_id") or ""
+                    print(f"[sent] {code} → {rname}({role})")
+                    rec_detail: dict[str, Any] = {
+                        "name": rname,
+                        "role": role,
+                        "action": "sent",
+                        "message_id": message_id,
+                    }
+                    if not test_targets and is_supervisor_role(role) and tracking_record_id:
+                        tracking_records[tracking_record_id] = {
+                            "open_id": oid,
+                            "task_guid": "",
+                        }
+                    if todo_for_supervisor:
+                        if oid:
+                            todo_assigned_oids.add(oid)
+                        todo_res = _upsert_vip_todo(
+                            client,
+                            item,
+                            open_id=oid,
+                            role=role,
+                            existing_task_guid="" if test_targets else existing_task_guids.get(oid, ""),
+                            test_mode=bool(test_targets),
+                        )
+                        if todo_res is not None:
+                            rec_detail["todo_action"] = todo_res.action
+                            if todo_res.ok and todo_res.task_guid:
+                                rec_detail["task_guid"] = todo_res.task_guid
+                                result["todos_created"] += 1
+                                if not test_targets:
+                                    task_guids[oid] = todo_res.task_guid
+                                    if is_supervisor_role(role) and tracking_record_id:
+                                        tracking_records[tracking_record_id] = {
+                                            "open_id": oid,
+                                            "task_guid": todo_res.task_guid,
+                                        }
+                            elif not todo_res.ok and todo_res.action not in ("disabled", "skipped", "dry_run"):
+                                result["todos_failed"] += 1
+                                rec_detail["todo_error"] = todo_res.error
+                    else:
+                        rec_detail["todo_action"] = "disabled_by_config"
+                    detail["recipients"].append(rec_detail)
+                    if is_supervisor_role(role) and tracking_record_id and message_id:
+                        try:
+                            set_alert_triggered(tracking_record_id, message_id=message_id)
+                        except Exception as e:
+                            print(f"[tracking-trigger-fail] {code}: {e}")
+                else:
+                    print(f"[fail] {code} → {rname}({role})")
+                    detail["recipients"].append(
+                        {"name": rname, "role": role, "action": "failed"}
+                    )
             time.sleep(0.35)
 
-        if need_send and send_attempts and not test_targets:
-            sent_ids = {
-                str(t.get("open_id") or "").strip()
-                for t in targets
-                if str(t.get("open_id") or "").strip()
-            }
-            for person in load_national_recipients():
-                rname = person.get("name") or "全国收件人"
+        sent_ids = {
+            str(t.get("open_id") or "").strip()
+            for t in targets
+            if str(t.get("open_id") or "").strip()
+        }
+
+        if need_send and not test_targets and (send_attempts or vip_rule is not None):
+            if vip_rule is not None:
+                nat_candidates = list(nat_candidates_pre)
+            else:
+                nat_candidates = list(load_national_recipients())
+            for person in nat_candidates:
+                is_custom = bool(person.get("_is_custom"))
+                rec_role = "custom" if is_custom else "national"
+                rname = person.get("name") or ("额外接收人" if is_custom else "全国收件人")
                 vip_level = str(item.get("vip_level") or "").strip()
-                if not national_level_matches(person.get("levels"), vip_level):
+                if not is_custom and not national_level_matches(person.get("levels"), vip_level):
                     detail["recipients"].append(
                         {
                             "name": rname,
@@ -875,71 +992,107 @@ def notify_matches(
                 phone = str(person.get("phone") or "").strip()
                 if not oid and phone and not dry_run:
                     oid = resolve_phone_to_open_id(phone) or ""
+                if not oid and dry_run and phone:
+                    oid = f"dry_run:{phone}"
                 if not oid or oid in sent_ids:
                     if oid and oid in sent_ids:
                         detail["recipients"].append(
-                            {"name": rname, "role": "national", "action": "skip_duplicate"}
+                            {"name": rname, "role": rec_role, "action": "skip_duplicate"}
                         )
                     continue
                 sent_ids.add(oid)
-                card = build_vip_alert_card(item, role="admin", tracking_record_id="")
+                card, nat_use_text, nat_text = _render_vip_rule_message(
+                    item,
+                    role="admin",
+                    vip_rule=vip_rule,
+                    tracking_record_id="",
+                    dry_run=dry_run,
+                )
+                create_this_todo = (vip_d_mode in ("todo", "both")) if is_custom else todo_for_supervisor
                 send_attempts += 1
                 if dry_run:
-                    if todo_for_supervisor and oid:
+                    if create_this_todo and oid:
                         todo_assigned_oids.add(oid)
                     detail["recipients"].append(
                         {
                             "name": rname,
-                            "role": "national",
+                            "role": rec_role,
                             "action": "dry_run",
-                            "todo_action": "dry_run" if todo_for_supervisor else "disabled_by_config",
+                            "todo_action": "dry_run" if create_this_todo else "disabled_by_config",
                             "has_button": False,
                         }
                     )
-                    print(f"[dry-run] {code} 全国抄送 → {rname}")
+                    print(f"[dry-run] {code} {'额外接收人' if is_custom else '全国抄送'} → {rname}")
                     continue
-                resp = send_card_message(oid, card)
-                if resp:
-                    ok_any = True
-                    print(f"[sent] {code} 全国抄送 → {rname}")
-                    nat_detail: dict[str, Any] = {
-                        "name": rname,
-                        "role": "national",
-                        "action": "sent",
-                        "message_id": resp.get("message_id") or "",
-                    }
-                    if todo_for_supervisor:
-                        if oid:
-                            todo_assigned_oids.add(oid)
-                        todo_res = _upsert_vip_todo(
-                            client,
-                            item,
-                            open_id=oid,
-                            role="national",
-                            existing_task_guid=existing_task_guids.get(oid, ""),
-                            test_mode=False,
-                        )
-                        if todo_res is not None:
-                            nat_detail["todo_action"] = todo_res.action
-                            if todo_res.ok and todo_res.task_guid:
-                                nat_detail["task_guid"] = todo_res.task_guid
-                                result["todos_created"] += 1
-                                task_guids[oid] = todo_res.task_guid
-                            elif not todo_res.ok and todo_res.action not in ("disabled", "skipped", "dry_run"):
-                                result["todos_failed"] += 1
-                                nat_detail["todo_error"] = todo_res.error
-                    else:
-                        nat_detail["todo_action"] = "disabled_by_config"
-                    detail["recipients"].append(nat_detail)
-                else:
-                    print(f"[fail] {code} 全国抄送 → {rname}")
-                    detail["recipients"].append(
-                        {"name": rname, "role": "national", "action": "failed"}
+                with heroclaw_context(
+                    system_id="vip",
+                    scene=(vip_rule["name"] if vip_rule else "VIP 客户保养招揽跟进提醒"),
+                    rule_id=(vip_rule["id"] if vip_rule else "vip_maintenance_due"),
+                    recipient_name=rname,
+                    recipient_role=rec_role,
+                    region=str(item.get("region") or ""),
+                    store_code=str(item.get("store_code") or ""),
+                    store_name=str(item.get("store_name") or ""),
+                    biz_key=code,
+                ):
+                    resp = (
+                        (send_text_message(oid, nat_text) if nat_use_text else send_card_message(oid, card))
+                        if send_im_notify
+                        else {"message_id": ""}
                     )
+                    if resp:
+                        ok_any = True
+                        print(f"[sent] {code} {'额外接收人' if is_custom else '全国抄送'} → {rname}")
+                        nat_detail: dict[str, Any] = {
+                            "name": rname,
+                            "role": rec_role,
+                            "action": "sent",
+                            "message_id": resp.get("message_id") or "",
+                        }
+                        if create_this_todo:
+                            if oid:
+                                todo_assigned_oids.add(oid)
+                            todo_res = _upsert_vip_todo(
+                                client,
+                                item,
+                                open_id=oid,
+                                role="national",
+                                existing_task_guid=existing_task_guids.get(oid, ""),
+                                test_mode=False,
+                            )
+                            if todo_res is not None:
+                                nat_detail["todo_action"] = todo_res.action
+                                if todo_res.ok and todo_res.task_guid:
+                                    nat_detail["task_guid"] = todo_res.task_guid
+                                    result["todos_created"] += 1
+                                    task_guids[oid] = todo_res.task_guid
+                                elif not todo_res.ok and todo_res.action not in ("disabled", "skipped", "dry_run"):
+                                    result["todos_failed"] += 1
+                                    nat_detail["todo_error"] = todo_res.error
+                        else:
+                            nat_detail["todo_action"] = "disabled_by_config"
+                        detail["recipients"].append(nat_detail)
+                    else:
+                        print(f"[fail] {code} {'额外接收人' if is_custom else '全国抄送'} → {rname}")
+                        detail["recipients"].append(
+                            {"name": rname, "role": rec_role, "action": "failed"}
+                        )
                 time.sleep(0.35)
 
-        if need_send and send_attempts and not test_targets and todo_for_store:
-            store_mgrs = _lookup_store_managers(item, store_by_code, store_by_name)
+        run_store_branch = (
+            need_send
+            and not test_targets
+            and (
+                (vip_rule is not None and (allow_store_role or todo_for_store))
+                or (vip_rule is None and send_attempts and todo_for_store)
+            )
+        )
+        if run_store_branch:
+            store_mgrs = (
+                list(store_mgrs_pre)
+                if vip_rule is not None
+                else _lookup_store_managers(item, store_by_code, store_by_name)
+            )
             store_todo_entries: list[dict[str, Any]] = []
             for mgr in store_mgrs:
                 mgr_name = str(mgr.get("name") or "门店联络人").strip()
@@ -950,7 +1103,65 @@ def notify_matches(
                         mgr_oid = resolve_phone_to_open_id(mgr_phone) or ""
                     except Exception as exc:  # noqa: BLE001
                         print(f"[todo-warn] 门店联络人手机号解析失败 ({mgr_name}): {exc}")
+                if not mgr_oid and dry_run and mgr_phone:
+                    mgr_oid = f"dry_run:{mgr_phone}"
                 if not mgr_oid:
+                    continue
+
+                if vip_rule is not None and allow_store_role and send_im_notify and mgr_oid not in sent_ids:
+                    sent_ids.add(mgr_oid)
+                    card, st_use_text, st_text = _render_vip_rule_message(
+                        item,
+                        role="store",
+                        vip_rule=vip_rule,
+                        tracking_record_id="",
+                        dry_run=dry_run,
+                    )
+                    send_attempts += 1
+                    if dry_run:
+                        detail["recipients"].append(
+                            {
+                                "name": mgr_name,
+                                "role": "store",
+                                "action": "dry_run",
+                                "todo_action": "dry_run" if todo_for_store else "disabled_by_config",
+                                "has_button": False,
+                            }
+                        )
+                    else:
+                        with heroclaw_context(
+                            system_id="vip",
+                            scene=(vip_rule["name"] if vip_rule else "VIP 客户保养招揽跟进提醒"),
+                            rule_id=(vip_rule["id"] if vip_rule else "vip_maintenance_due"),
+                            recipient_name=mgr_name,
+                            recipient_role="store",
+                            region=str(item.get("region") or ""),
+                            store_code=str(item.get("store_code") or ""),
+                            store_name=str(item.get("store_name") or ""),
+                            biz_key=code,
+                        ):
+                            resp = (
+                                send_text_message(mgr_oid, st_text)
+                                if st_use_text
+                                else send_card_message(mgr_oid, card)
+                            )
+                        if resp:
+                            ok_any = True
+                            detail["recipients"].append(
+                                {
+                                    "name": mgr_name,
+                                    "role": "store",
+                                    "action": "sent",
+                                    "message_id": resp.get("message_id") or "",
+                                }
+                            )
+                        else:
+                            detail["recipients"].append(
+                                {"name": mgr_name, "role": "store", "action": "failed"}
+                            )
+                        time.sleep(0.35)
+
+                if not todo_for_store:
                     continue
                 if mgr_oid in todo_assigned_oids:
                     store_todo_entries.append(
@@ -959,20 +1170,34 @@ def notify_matches(
                     continue
                 todo_assigned_oids.add(mgr_oid)
                 if dry_run:
+                    send_attempts += 1
                     store_todo_entries.append(
                         {"name": mgr_name, "open_id": mgr_oid, "role": "store", "todo_action": "dry_run"}
                     )
                     continue
-                if not ok_any:
+                if vip_rule is None and not ok_any:
                     continue
-                todo_res = _upsert_vip_todo(
-                    client,
-                    item,
-                    open_id=mgr_oid,
-                    role="store",
-                    existing_task_guid=existing_task_guids.get(mgr_oid, ""),
-                    test_mode=False,
-                )
+                if vip_rule is not None:
+                    send_attempts += 1
+                with heroclaw_context(
+                    system_id="vip",
+                    scene=(vip_rule["name"] if vip_rule else "VIP 客户保养招揽跟进提醒"),
+                    rule_id=(vip_rule["id"] if vip_rule else "vip_maintenance_due"),
+                    recipient_name=mgr_name,
+                    recipient_role="store",
+                    region=str(item.get("region") or ""),
+                    store_code=str(item.get("store_code") or ""),
+                    store_name=str(item.get("store_name") or ""),
+                    biz_key=code,
+                ):
+                    todo_res = _upsert_vip_todo(
+                        client,
+                        item,
+                        open_id=mgr_oid,
+                        role="store",
+                        existing_task_guid=existing_task_guids.get(mgr_oid, ""),
+                        test_mode=False,
+                    )
                 entry_info: dict[str, Any] = {
                     "name": mgr_name,
                     "open_id": mgr_oid,
@@ -981,6 +1206,7 @@ def notify_matches(
                 if todo_res is not None:
                     entry_info["todo_action"] = todo_res.action
                     if todo_res.ok and todo_res.task_guid:
+                        ok_any = True
                         entry_info["task_guid"] = todo_res.task_guid
                         result["todos_created"] += 1
                         task_guids[mgr_oid] = todo_res.task_guid
@@ -998,11 +1224,20 @@ def notify_matches(
             if send_attempts:
                 result["to_send"] += 1
         elif ok_any:
-            recipient_names = [
-                x.get("name")
-                for x in detail["recipients"]
-                if x.get("action") == "sent"
-            ]
+            recipient_names = list(
+                dict.fromkeys(
+                    [
+                        x.get("name")
+                        for x in detail["recipients"]
+                        if x.get("action") == "sent" and x.get("name")
+                    ]
+                    + [
+                        x.get("name")
+                        for x in (detail.get("store_todos") or [])
+                        if x.get("task_guid") and x.get("name")
+                    ]
+                )
+            )
             if not test_targets:
                 merged_guids = {**existing_task_guids, **task_guids}
                 entry_payload: dict[str, Any] = {

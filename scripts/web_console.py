@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+from html import escape
+import inspect
 import json
 import os
 import sys
@@ -188,10 +190,8 @@ def contacts_todo_settings():
             "todo_for_store": bool(request.form.get("todo_for_store")),
         }
     )
-    return redirect(
-        url_for("contacts_page", sync_ok="1", sync_msg=_format_todo_settings_saved_msg(saved)),
-        code=303,
-    )
+    _sync_vip_notify_store_from_todo_flags(saved)
+    return redirect("/notifications?todo_saved=1", code=303)
 
 
 @app.route("/api/todo-settings", methods=["GET", "POST"])
@@ -213,6 +213,7 @@ def api_todo_settings():
         "todo_for_store": payload.get("todo_for_store", current["todo_for_store"]),
     }
     saved = save_todo_settings(merged)
+    _sync_vip_notify_store_from_todo_flags(saved)
     return jsonify({"ok": True, **saved})
 
 
@@ -701,6 +702,13 @@ def api_vip_scheduler_stop():
 
 
 # ── HeroClaw 通知管理统一模块 ──────────────────────────────────
+_syncing_vip_config = threading.local()
+
+
+def _in_vip_config_sync() -> bool:
+    return bool(getattr(_syncing_vip_config, "active", False))
+
+
 def _vip_notify_actor() -> str:
     sess = getattr(g, "mhero_session", None)
     if sess is not None and getattr(sess, "via", "") != "auth-off":
@@ -709,10 +717,100 @@ def _vip_notify_actor() -> str:
 
 
 def _sync_vip_todo_settings(_rules: list[dict]) -> None:
-    if _vip_notify_store is not None:
+    if _vip_notify_store is None or _in_vip_config_sync():
+        return
+    _syncing_vip_config.active = True
+    try:
         from match_and_notify import save_todo_settings
 
         save_todo_settings(_vip_notify_store.derive_todo_flags("vip_task_matched"))
+    finally:
+        _syncing_vip_config.active = False
+
+
+def _sync_vip_notify_store_from_todo_flags(flags: dict[str, bool]) -> None:
+    if _vip_notify_store is None or _in_vip_config_sync():
+        return
+    rules = _vip_notify_store.list_rules()
+    target = next((r for r in rules if r.get("id") == "vip_maintenance_due"), None) or next(
+        (r for r in rules if r.get("trigger_type") == "vip_task_matched"), None
+    )
+    if target is None:
+        return
+    updated = dict(target)
+    sup = bool(flags.get("todo_for_supervisor"))
+    store_flag = bool(flags.get("todo_for_store"))
+    roles = [r for r in (updated.get("recipient_roles") or []) if r not in ("supervisor", "national", "admin", "store")]
+    if store_flag:
+        roles.append("store")
+    if sup:
+        roles.extend(["supervisor", "national"])
+    if sup or store_flag:
+        cur_mode = str(updated.get("delivery_mode") or "both")
+        updated["delivery_mode"] = "todo" if cur_mode == "todo" else "both"
+        updated["recipient_roles"] = roles
+    else:
+        updated["delivery_mode"] = "notify"
+        if not updated.get("recipient_roles"):
+            updated["recipient_roles"] = ["supervisor", "national"]
+    _syncing_vip_config.active = True
+    try:
+        _vip_notify_store.upsert_rule(updated, actor=_vip_notify_actor())
+    finally:
+        _syncing_vip_config.active = False
+
+
+def _render_vip_contacts_linkage_card() -> str:
+    """在统一「通知管理」页面展示门店联系人、全国收件人级别与执行节奏联动信息。"""
+    from directory_sync import load_directory, national_rows_for_page
+
+    store_count = 0
+    try:
+        directory = load_directory()
+        store_count = len(directory.get("stores") or [])
+    except Exception:
+        store_count = 0
+
+    nat_rows = []
+    try:
+        nat_rows = national_rows_for_page()
+    except Exception:
+        nat_rows = []
+
+    if nat_rows:
+        chips = []
+        for row in nat_rows:
+            rname = str(row.get("name") or "全国收件人").strip()
+            lv_list = row.get("levels") or []
+            lv_txt = "、".join(str(x) for x in lv_list if str(x).strip()) if lv_list else "全部级别"
+            chips.append(f'<span class="hc-tag hc-tag-role">{escape(rname)}（{escape(lv_txt)}）</span>')
+        nat_html = f"全国收件人（{len(nat_rows)} 人）：{''.join(chips)}"
+    else:
+        nat_html = '<span class="muted">暂未配置全国收件人</span>'
+
+    return f"""
+<style>
+.vip-link-card {{
+  background: var(--ant-color-bg-container, #fff);
+  border: 1px solid var(--ant-color-split, #ebebeb);
+  border-radius: var(--radius-2xl, 16px);
+  padding: 16px 20px;
+  display: flex; flex-direction: column; gap: 10px;
+}}
+.vip-link-head {{ display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }}
+.vip-link-title {{ margin: 0; font-size: 15px; font-weight: 600; color: var(--color-text-primary, #0a0a0a); }}
+.vip-link-meta {{ font-size: 13px; color: var(--color-text-secondary, #525252); line-height: 1.55; }}
+.vip-link-nat {{ display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; color: var(--color-text-primary, #171717); }}
+</style>
+<section class="vip-link-card" id="vip-contacts-linkage-card">
+  <div class="vip-link-head">
+    <h2 class="vip-link-title">收件目录与执行节奏</h2>
+    <a class="ant-btn ant-btn-sm" href="/contacts">管理门店联系人与全国收件人</a>
+  </div>
+  <div class="vip-link-meta">当前已接入门店 <strong>{store_count}</strong> 家；每日 00:00 更新名单与目录，09:00 自动匹配并下发 VIP 保养提醒，督导确认「已提醒门店」后自动闭环关联待办。</div>
+  <div class="vip-link-nat">{nat_html}</div>
+</section>
+"""
 
 
 try:
@@ -724,13 +822,34 @@ try:
         PLUGIN_ROOT / "data" / "heroclaw_notify_rules.json",
         on_change=_sync_vip_todo_settings,
     )
-    _hc_register_routes(
-        app,
-        _vip_notify_store,
-        render_page=lambda panel_html: render_template("notifications.html", panel_html=panel_html),
-        can_edit_fn=_can_edit_todo_settings,
-        actor_fn=_vip_notify_actor,
-    )
+    _vip_reg_params = inspect.signature(_hc_register_routes).parameters
+    if "extra_top_html_fn" in _vip_reg_params:
+        _hc_register_routes(
+            app,
+            _vip_notify_store,
+            render_page=lambda panel_html: render_template(
+                "notifications.html",
+                panel_html=panel_html,
+                extra_top_html="",
+                extra_top_embedded=True,
+            ),
+            can_edit_fn=_can_edit_todo_settings,
+            actor_fn=_vip_notify_actor,
+            extra_top_html_fn=_render_vip_contacts_linkage_card,
+        )
+    else:
+        _hc_register_routes(
+            app,
+            _vip_notify_store,
+            render_page=lambda panel_html: render_template(
+                "notifications.html",
+                panel_html=panel_html,
+                extra_top_html=_render_vip_contacts_linkage_card(),
+                extra_top_embedded=False,
+            ),
+            can_edit_fn=_can_edit_todo_settings,
+            actor_fn=_vip_notify_actor,
+        )
 except ImportError:  # pragma: no cover
     _vip_notify_store = None
 

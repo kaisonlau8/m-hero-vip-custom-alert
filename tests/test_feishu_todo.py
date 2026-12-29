@@ -116,6 +116,9 @@ def _clean_todo_caches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     clear_permission_warning_cache()
     monkeypatch.setattr(mn, "SENT_TASKS_PATH", tmp_path / "sent_tasks.json")
     monkeypatch.setattr(mn, "TODO_SETTINGS_PATH", tmp_path / "todo_settings.json")
+    monkeypatch.setattr(mn, "NOTIFY_RULES_PATH", tmp_path / "heroclaw_notify_rules.json")
+    if wc._vip_notify_store is not None:
+        monkeypatch.setattr(wc._vip_notify_store, "path", tmp_path / "heroclaw_notify_rules.json")
     monkeypatch.setattr(directory_sync, "DIRECTORY_PATH", tmp_path / "store_directory.json")
     monkeypatch.setattr(mn.time, "sleep", lambda _s: None)
     monkeypatch.setenv("APP_ID", "cli_test_vip_app")
@@ -775,25 +778,31 @@ def test_web_todo_settings_routes_ui_persistence_and_rbac(monkeypatch):
     r_page = client.get("/contacts")
     assert r_page.status_code == 200
     html = r_page.get_data(as_text=True)
-    assert "飞书待办创建配置" in html
-    assert 'action="/contacts/todo-settings"' in html
-    assert "给督导创建待办" in html
-    assert "给门店联络人创建待办" in html
+    # 重复的待办配置表单已移除，统一收口至 /notifications
+    assert 'action="/contacts/todo-settings"' not in html
+    assert 'id="vip-todo-settings-form"' not in html
+    assert 'href="/notifications"' in html
+    assert "前往通知管理" in html
 
-    # 2) POST /contacts/todo-settings 表单持久化（关闭督导、开启门店）
+    # 2) POST /contacts/todo-settings 仍保留向后兼容桥接并双向同步至 NotifyConfigStore
     r_form = client.post(
         "/contacts/todo-settings",
         data={"todo_for_store": "1"},
         follow_redirects=False,
     )
     assert r_form.status_code == 303
-    assert "/contacts" in r_form.headers["Location"]
+    assert "/notifications?todo_saved=1" in r_form.headers["Location"]
     assert mn.load_todo_settings() == {
         "todo_for_supervisor": False,
         "todo_for_store": True,
     }
+    if wc._vip_notify_store is not None:
+        assert wc._vip_notify_store.derive_todo_flags("vip_task_matched") == {
+            "todo_for_supervisor": False,
+            "todo_for_store": True,
+        }
 
-    # 3) POST /api/todo-settings 支持局部更新及非法请求体 400
+    # 3) POST /api/todo-settings 支持局部更新、双向同步及非法请求体 400
     assert client.post("/api/todo-settings", data="not-json", content_type="text/plain").status_code == 400
     r_api = client.post("/api/todo-settings", json={"todo_for_supervisor": True})
     assert r_api.status_code == 200
@@ -802,17 +811,23 @@ def test_web_todo_settings_routes_ui_persistence_and_rbac(monkeypatch):
         "todo_for_supervisor": True,
         "todo_for_store": True,
     }
+    if wc._vip_notify_store is not None:
+        assert wc._vip_notify_store.derive_todo_flags("vip_task_matched") == {
+            "todo_for_supervisor": True,
+            "todo_for_store": True,
+        }
 
-    # 4) 开发角色非 admin -> 页面只读且写接口 403
+    # 4) 开发角色非 admin -> 通知管理页只读且写接口全部 403
     for role in ("supervisor", "readonly_admin", "user"):
         monkeypatch.setenv("VIP_DEV_ROLE", role)
-        page_ro = client.get("/contacts").get_data(as_text=True)
-        assert "只读（仅管理员可修改）" in page_ro
-        assert 'action="/contacts/todo-settings"' not in page_ro
+        notif_ro = client.get("/notifications").get_data(as_text=True)
+        assert "只读浏览" in notif_ro
+        assert 'id="hc-btn-new"' not in notif_ro
         assert client.post("/contacts/todo-settings", data={"todo_for_store": "1"}).status_code == 403
         r_api_403 = client.post("/api/todo-settings", json={"todo_for_store": False})
         assert r_api_403.status_code == 403
         assert r_api_403.get_json()["error"] == "forbidden"
+        assert client.post("/api/notifications/rules", json={"id": "vip_maintenance_due", "name": "x"}).status_code == 403
 
     # 5) 真实 mhero_auth 中间件开启（mode="on"）：仅 admin 可写，supervisor/readonly_admin/user 必 403
     monkeypatch.delenv("VIP_DEV_ROLE", raising=False)
@@ -844,17 +859,18 @@ def test_web_todo_settings_routes_ui_persistence_and_rbac(monkeypatch):
         client.set_cookie(auth.cfg.cookie_name, _cookie_for(f"u_{role}", role))
         assert client.post("/contacts/todo-settings", data={"todo_for_store": "1"}).status_code == 403
         assert client.post("/api/todo-settings", json={"todo_for_store": False}).status_code == 403
+        assert client.post("/api/notifications/rules", json={"id": "vip_maintenance_due", "name": "x"}).status_code == 403
         if role in ("supervisor", "readonly_admin"):
-            r_ro = client.get("/contacts")
+            r_ro = client.get("/notifications")
             assert r_ro.status_code == 200
-            assert 'action="/contacts/todo-settings"' not in r_ro.get_data(as_text=True)
+            assert 'id="hc-btn-new"' not in r_ro.get_data(as_text=True)
             assert client.get("/api/todo-settings").status_code == 200
 
-    # admin 认证通过：GET 可编辑，POST 表单和 API 均成功
+    # admin 认证通过：/notifications 可编辑，POST /api/todo-settings 与 /api/notifications/rules 均成功且同步
     client.set_cookie(auth.cfg.cookie_name, _cookie_for("adm1", "admin", ga=True))
-    r_adm_page = client.get("/contacts")
+    r_adm_page = client.get("/notifications")
     assert r_adm_page.status_code == 200
-    assert 'action="/contacts/todo-settings"' in r_adm_page.get_data(as_text=True)
+    assert 'id="hc-btn-new"' in r_adm_page.get_data(as_text=True)
     r_adm_post = client.post("/api/todo-settings", json={"todo_for_supervisor": False, "todo_for_store": True})
     assert r_adm_post.status_code == 200
     assert r_adm_post.get_json() == {
@@ -862,3 +878,94 @@ def test_web_todo_settings_routes_ui_persistence_and_rbac(monkeypatch):
         "todo_for_supervisor": False,
         "todo_for_store": True,
     }
+
+
+def test_vip_notify_rule_enforces_vip_scope_and_recipient_roles_including_store_only(monkeypatch):
+    """验证通知管理中的适用 VIP 级别、接收角色（含仅门店角色）与发送形式 100% 真实生效。"""
+    calls = _install_fake_feishu_http(monkeypatch)
+    sent_cards: list[tuple[str, dict]] = []
+
+    monkeypatch.setattr(mn, "send_card_message", lambda oid, card: sent_cards.append((oid, card)) or {"message_id": f"om_{oid}"})
+    monkeypatch.setattr(mn, "load_national_recipients", _sample_national)
+    monkeypatch.setattr(mn, "load_directory", _sample_store_directory)
+    monkeypatch.setattr(
+        mn,
+        "upsert_tracking_from_task",
+        lambda item, t, dry_run=False: {"record_id": "rec_scope", "created": True, "status": "待提醒门店"},
+    )
+    monkeypatch.setattr(mn, "set_alert_triggered", lambda rid, message_id="": None)
+
+    assert mn.vip_scope_matches("全部级别", "黑金VIP") is True
+    assert mn.vip_scope_matches("S级", "S级（高管）") is True
+    assert mn.vip_scope_matches("S级, A级", "B级") is False
+    assert mn.vip_scope_matches("黑金VIP", "黑金VIP") is True
+
+    # 1) 配置仅 S级 命中 + 仅门店售后负责人（store-only）+ 同时发送通知与待办
+    client = wc.app.test_client()
+    resp = client.post(
+        "/api/notifications/rules",
+        json={
+            "id": "vip_maintenance_due",
+            "name": "S级门店直达通知与待办",
+            "enabled": True,
+            "trigger_type": "vip_task_matched",
+            "trigger_params": {"vip_scope": "S级"},
+            "delivery_mode": "both",
+            "msg_format": "card",
+            "recipient_roles": ["store"],
+            "title_template": "S级保养提醒 · {门店名称}",
+            "body_template": "客户：{客户姓名}（{VIP级别}）",
+            "todo_summary_template": "S级跟进：{门店名称} {客户姓名}",
+        },
+    )
+    assert resp.status_code == 200
+
+    s_match = _sample_match(task_code="TK_S_001", vip_level="S级（高管）", name="高管车主")
+    b_match = _sample_match(task_code="TK_B_002", vip_level="B级", name="普通车主")
+
+    res = mn.notify_matches([s_match, b_match], _sample_recipients(), dry_run=False)
+    assert res["skipped_by_scope"] == 1
+    assert res["sent"] == 1
+    # 仅 3 名门店条目中的 3 个 open_id（ou_store_1, ou_store_2, ou_sup_1）收到卡片与待办，区域督导/全国角色未按 regional 路由发送
+    sent_oids = [oid for oid, _ in sent_cards]
+    assert "ou_adm_1" not in sent_oids
+    assert "ou_nat_1" not in sent_oids
+    assert {"ou_store_1", "ou_store_2"}.issubset(set(sent_oids))
+    assert res["todos_created"] == 3
+    task_posts = [c for c in calls if c["method"] == "POST" and "/task/v2/tasks" in c["url"]]
+    assert task_posts[0]["body"]["summary"] == "S级跟进：猛士示例一号店 高管车主"
+
+    # 2) 切换为「仅发飞书待办」+ 仅门店角色 -> 0 张新卡片，照常为新任务创建门店待办并落盘
+    sent_cards.clear()
+    calls.clear()
+    resp2 = client.post(
+        "/api/notifications/rules",
+        json={
+            "id": "vip_maintenance_due",
+            "name": "仅发门店待办",
+            "enabled": True,
+            "trigger_type": "vip_task_matched",
+            "trigger_params": {"vip_scope": "全部级别"},
+            "delivery_mode": "todo",
+            "msg_format": "card",
+            "recipient_roles": ["store"],
+            "title_template": "保养提醒 · {门店名称}",
+            "body_template": "客户：{客户姓名}",
+            "todo_summary_template": "仅待办：{门店名称} {客户姓名}",
+        },
+    )
+    assert resp2.status_code == 200
+    s_match2 = _sample_match(task_code="TK_STORE_TODO_ONLY", store_code="D002", store_name="猛士示例二号店", name="二店客户")
+    res2 = mn.notify_matches([s_match2], [], dry_run=False)
+    assert res2["sent"] == 1
+    assert res2["todos_created"] == 1
+    assert sent_cards == []
+    stored = mn.load_sent_tasks()["tasks"]["TK_STORE_TODO_ONLY"]
+    assert stored["recipients"] == ["二号店联络人"]
+    assert "ou_store_201" in stored["task_guids"]
+
+    # 3) 停用规则后直接跳过发送
+    client.post("/api/notifications/rules/vip_maintenance_due/toggle", json={"enabled": False})
+    res3 = mn.notify_matches([_sample_match(task_code="TK_OFF")], _sample_recipients(), dry_run=False)
+    assert res3.get("disabled_by_notify_rule") is True
+    assert res3["sent"] == 0

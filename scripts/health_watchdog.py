@@ -20,13 +20,26 @@ from dotenv import load_dotenv
 
 load_dotenv(PLUGIN_ROOT / ".env")
 
-from feishu_client import resolve_phone_to_open_id, send_text_message  # noqa: E402
+from feishu_client import heroclaw_context, resolve_phone_to_open_id, send_card_message, send_text_message  # noqa: E402
 from time_utils import beijing_strftime, ensure_beijing_tz  # noqa: E402
 
 ensure_beijing_tz()
 
 STATE_PATH = PLUGIN_ROOT / ".runtime" / "health-watchdog-state.json"
+NOTIFY_RULES_PATH = PLUGIN_ROOT / "data" / "heroclaw_notify_rules.json"
 DEFAULT_URL = f"http://{os.getenv('CONSOLE_HOST') or '127.0.0.1'}:{os.getenv('CONSOLE_PORT') or '9002'}/api/vip/status"
+
+
+def _active_health_rule():
+    try:
+        from mhero_auth.heroclaw import NotifyConfigStore
+
+        if NOTIFY_RULES_PATH.exists():
+            store = NotifyConfigStore("vip", NOTIFY_RULES_PATH)
+            return store, store.primary_rule_for_trigger("service_health_alert")
+    except Exception:
+        pass
+    return None, "default"
 
 
 def _load_state() -> dict:
@@ -86,15 +99,30 @@ def resolve_alert_open_id() -> str | None:
 
 def maybe_alert(state: dict, *, ok: bool, detail: str, url: str, cooldown_sec: int) -> None:
     now = time.time()
+    h_store, h_rule = _active_health_rule()
+    if h_rule is None:
+        state["healthy"] = bool(ok)
+        state["fail_streak"] = 0 if ok else int(state.get("fail_streak") or 0) + 1
+        _save_state(state)
+        return
+    rule_dict = h_rule if isinstance(h_rule, dict) else None
+    eff_cooldown = cooldown_sec
+    if rule_dict and isinstance(rule_dict.get("trigger_params"), dict) and rule_dict["trigger_params"].get("cooldown_minutes"):
+        try:
+            eff_cooldown = max(60, int(rule_dict["trigger_params"]["cooldown_minutes"]) * 60)
+        except (TypeError, ValueError):
+            pass
+
     if ok:
         if not state.get("healthy", True):
             # 恢复通知
             oid = resolve_alert_open_id()
-            if oid:
-                send_text_message(
-                    oid,
-                    f"✅ VIP 保养提醒服务已恢复\n时间：{beijing_strftime('%Y-%m-%d %H:%M:%S')}\n探测：{url}",
-                )
+            if oid and (rule_dict is None or str(rule_dict.get("delivery_mode") or "notify") in ("notify", "both")):
+                with heroclaw_context(system_id="vip", rule_id=(rule_dict or {}).get("id", "vip_service_health"), scene="服务状态恢复通知"):
+                    send_text_message(
+                        oid,
+                        f"✅ VIP 保养提醒服务已恢复\n时间：{beijing_strftime('%Y-%m-%d %H:%M:%S')}\n探测：{url}",
+                    )
             print(f"[{beijing_strftime('%Y-%m-%d %H:%M:%S')}] recovered, notified")
         state["healthy"] = True
         state["fail_streak"] = 0
@@ -108,17 +136,42 @@ def maybe_alert(state: dict, *, ok: bool, detail: str, url: str, cooldown_sec: i
 
     last_alert = float(state.get("last_alert_at") or 0)
     # 连续失败 ≥2 次再告警，且遵守冷却
-    if state["fail_streak"] >= 2 and (now - last_alert) >= cooldown_sec:
+    if state["fail_streak"] >= 2 and (now - last_alert) >= eff_cooldown:
         oid = resolve_alert_open_id()
+        if rule_dict is not None and h_store is not None:
+            try:
+                from mhero_auth.heroclaw import dispatch_rule_to_recipients
+
+                recips = [{"name": "系统管理员", "open_id": oid, "role": "admin"}] if oid else []
+                res = dispatch_rule_to_recipients(
+                    h_store,
+                    rule_dict,
+                    context={"异常说明": f"{detail}（连续失败 {state['fail_streak']} 次）"},
+                    recipients=recips,
+                    fallback_send_notify=lambda tgt, _t, body, card: (
+                        send_card_message(tgt["open_id"], card) if card else send_text_message(tgt["open_id"], body)
+                    ),
+                    biz_key=f"vip-watchdog:{beijing_strftime('%Y-%m-%d-%H')}",
+                )
+                if res.get("targets", 0) > 0:
+                    state["last_alert_at"] = now
+                    print(f"[{beijing_strftime('%Y-%m-%d %H:%M:%S')}] ALERT sent: {detail}")
+                else:
+                    print(f"[{beijing_strftime('%Y-%m-%d %H:%M:%S')}] ALERT skipped: no targets")
+                _save_state(state)
+                return
+            except Exception:
+                pass
         if oid:
-            send_text_message(
-                oid,
-                "🚨 VIP 保养提醒服务异常\n"
-                f"时间：{beijing_strftime('%Y-%m-%d %H:%M:%S')}\n"
-                f"探测：{url}\n"
-                f"原因：{detail}\n"
-                f"连续失败：{state['fail_streak']} 次",
-            )
+            with heroclaw_context(system_id="vip", rule_id="vip_service_health", scene="VIP 服务运行状态提醒"):
+                send_text_message(
+                    oid,
+                    "🚨 VIP 保养提醒服务异常\n"
+                    f"时间：{beijing_strftime('%Y-%m-%d %H:%M:%S')}\n"
+                    f"探测：{url}\n"
+                    f"原因：{detail}\n"
+                    f"连续失败：{state['fail_streak']} 次",
+                )
             state["last_alert_at"] = now
             print(f"[{beijing_strftime('%Y-%m-%d %H:%M:%S')}] ALERT sent: {detail}")
         else:
