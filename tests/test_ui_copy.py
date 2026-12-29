@@ -61,3 +61,6 @@ def test_dashboard_uses_clean_business_copy_without_dms_browser_controls(monkeyp
     contacts_visible = contacts_html.split("<body", 1)[1].split("<script>", 1)[0]
     for forbidden in ("▼", "▾", "→", "⚠️", "🚨", "🔴", "Playwright", "Chromium", "SQLite", "JSON"):
         assert forbidden not in contacts_visible
+
+    base_html = (web_console.PLUGIN_ROOT / "templates" / "base.html").read_text(encoding="utf-8")
+    assert ".vip-nav { display: flex; gap: var(--ant-space-1); flex: 0 1 auto; min-width: 0; }" in base_html

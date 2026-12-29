@@ -23,16 +23,15 @@
     /* 水平导航（桌面）：裸 nav，<=860px 由 cards.js 自动插入汉堡并加 .has-burger，
        antd-lite.css 4.6 把它收成统一右侧抽屉（遮罩/Esc/链接关闭都在 cards.js 里）。
        断点、动画曲线、抽屉宽度与层级全部来自设计系统，页面不再自带一套。 */
-    .vip-nav { display: flex; gap: var(--ant-space-1); }
+    .vip-nav { display: flex; gap: var(--ant-space-1); flex: 0 1 auto; min-width: 0; }
     .vip-nav a {
-      display: inline-flex; align-items: center; gap: 4px; height: 36px; padding: 0 12px;
+      display: inline-flex; align-items: center; gap: 4px; height: 36px; padding: 0 12px; flex: none; white-space: nowrap;
       border-radius: var(--radius-2lg); color: var(--color-text-secondary); font: var(--type-body-medium);
     }
     @media (hover: hover) {
       .vip-nav a:hover { background: var(--color-dropdown-item-hover-background); text-decoration: none; }
     }
     .vip-nav a.cur { color: var(--color-button-ghost-foreground); font-weight: 600; background: var(--color-pill-tab-blue-selected-background); }
-    .vip-nav { flex: none; }
   </style>
 </head>
 <body>
