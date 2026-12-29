@@ -468,6 +468,28 @@ _task_state: dict[str, Any] = {
 }
 
 
+def _sanitize_ui_error(raw: Any) -> str | None:
+    if not raw:
+        return None
+    text = str(raw)
+    for src, dst in (
+        ("Playwright", "浏览器"),
+        ("playwright", "浏览器"),
+        ("Chromium", "内置浏览器"),
+        ("chromium", "内置浏览器"),
+        ("SQLite", "数据存储"),
+        ("sqlite3", "数据存储"),
+        ("JSON", "结构化数据"),
+        (".json", ""),
+        ("爬虫", "同步程序"),
+        ("爬取", "同步"),
+        ("数据中台", "数据服务"),
+        ("CDP", "会话"),
+    ):
+        text = text.replace(src, dst)
+    return text
+
+
 def _run_in_thread(fn, *args, **kwargs) -> None:
     def _wrapper():
         _task_state["running"] = True
@@ -476,8 +498,9 @@ def _run_in_thread(fn, *args, **kwargs) -> None:
             result = fn(*args, **kwargs)
             _task_state["last_result"] = result
         except Exception as exc:
-            _task_state["last_error"] = str(exc)
-            _task_state["last_result"] = {"ok": False, "error": str(exc)}
+            clean = _sanitize_ui_error(exc) or "执行失败"
+            _task_state["last_error"] = clean
+            _task_state["last_result"] = {"ok": False, "error": clean}
         finally:
             _task_state["running"] = False
 
@@ -510,7 +533,7 @@ def _vip_status_payload() -> dict[str, Any]:
     return {
         "task_running": _task_state["running"],
         "scheduler_running": _task_state["scheduler_running"],
-        "last_error": _task_state["last_error"],
+        "last_error": _sanitize_ui_error(_task_state["last_error"]),
         "last_result": _task_state["last_result"],
         "sync_state": sync_state,
         "vip_count": vip_count,

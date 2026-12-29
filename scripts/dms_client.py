@@ -123,7 +123,7 @@ def _http_post_json(path: str, body: dict[str, Any], *, timeout: float = 600.0) 
             detail = str(err_json.get("error") or err_json.get("message") or "")
         except Exception:
             detail = str(exc)
-        raise RuntimeError(f"数据中台同步失败（HTTP {exc.code}）：{detail or exc.reason}") from exc
+        raise RuntimeError(f"保养提醒数据更新失败（HTTP {exc.code}）：{detail or exc.reason}") from exc
 
 
 def request_hub_sync(*, if_stale_minutes: float = 0.0, timeout: float = 600.0) -> dict[str, Any]:
@@ -184,42 +184,45 @@ def get_hub_status() -> dict[str, Any]:
     }
 
 
-def fetch_maintenance_reminders(
-    *,
-    force_refresh: bool = False,
-    max_age_minutes: float = 360.0,
-) -> dict[str, Any]:
-    """从 DMS 数据中台读取保养提醒任务列表。"""
-    if force_refresh:
-        request_hub_sync(if_stale_minutes=0.0)
-        _CACHE["sig"] = None
-
-    local = _read_local_reminders()
-    if local is not None and (force_refresh or _is_fresh(str(local.get("synced_at") or ""), max_age_minutes)):
-        return local
-
-    if not force_refresh and max_age_minutes > 0:
-        try:
-            request_hub_sync(if_stale_minutes=max_age_minutes)
-            _CACHE["sig"] = None
-            refreshed = _read_local_reminders()
-            if refreshed is not None:
-                return refreshed
-        except Exception:
-            if local is not None:
-                return local
-            raise
-
-    # 回退通过 HTTP 接口直接拉取结构化数据
+def _read_remote_reminders() -> dict[str, Any] | None:
     try:
         remote = _http_get_json("/api/v1/datasets/maintenance_reminders", timeout=20.0)
         if isinstance(remote, dict) and isinstance(remote.get("records"), list):
             return remote
     except Exception:
-        if local is not None:
-            return local
-        raise
+        return None
+    return None
 
-    if local is not None:
-        return local
-    raise RuntimeError("DMS 数据同步控制台中暂无可用的保养提醒数据")
+
+def fetch_maintenance_reminders(
+    *,
+    force_refresh: bool = False,
+    max_age_minutes: float = 360.0,
+) -> dict[str, Any]:
+    """读取最新保养提醒任务列表；当数据超过新鲜期且 max_age_minutes > 0 时请求同步（失败即报错，绝不静默复用过期快照）。"""
+    if force_refresh:
+        request_hub_sync(if_stale_minutes=0.0)
+        _CACHE["sig"] = None
+        refreshed = _read_local_reminders() or _read_remote_reminders()
+        if refreshed is not None:
+            return refreshed
+        raise RuntimeError("暂无可用的保养提醒任务数据")
+
+    current = _read_local_reminders()
+    if current is None:
+        current = _read_remote_reminders()
+
+    if current is not None and (
+        max_age_minutes <= 0
+        or _is_fresh(str(current.get("synced_at") or ""), max_age_minutes)
+    ):
+        return current
+
+    if max_age_minutes > 0:
+        request_hub_sync(if_stale_minutes=max_age_minutes)
+        _CACHE["sig"] = None
+        refreshed = _read_local_reminders() or _read_remote_reminders()
+        if refreshed is not None:
+            return refreshed
+
+    raise RuntimeError("暂无可用的保养提醒任务数据")

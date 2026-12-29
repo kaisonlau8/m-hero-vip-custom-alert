@@ -103,3 +103,65 @@ def test_vip_requests_remote_hub_sync_when_stale_or_forced(tmp_path: Path, monke
     assert sync_calls[0][1]["dataset"] == "maintenance_reminders"
     assert sync_calls[0][1]["wait"] is True
     assert len(payload["records"]) == 1
+
+
+def test_vip_raises_on_sync_failure_instead_of_silently_reusing_stale_snapshot(tmp_path: Path, monkeypatch):
+    from datetime import timedelta
+    import pytest
+
+    hub_dir = tmp_path / "dms_hub_stale"
+    hub_dir.mkdir()
+    stale_str = (dms_client.beijing_now() - timedelta(hours=26)).strftime("%Y-%m-%d %H:%M:%S")
+    (hub_dir / "maintenance_reminders.json").write_text(
+        json.dumps(
+            {
+                "dataset": "maintenance_reminders",
+                "synced_at": stale_str,
+                "snapshot_date": stale_str[:10],
+                "record_count": 1,
+                "records": [{"vin": "VIN_OLD", "task_code": "TK_OLD", "task_type": "首保", "created_at": stale_str}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MHERO_DMS_DATA_DIR", str(hub_dir))
+    dms_client._CACHE.update({"sig": None, "payload": None})
+
+    def failing_post(path: str, body: dict, *, timeout: float = 600.0):
+        raise RuntimeError("保养提醒数据更新失败（HTTP 502）：会话需重新登录")
+
+    monkeypatch.setattr(dms_client, "_http_post_json", failing_post)
+
+    # 需要新鲜数据（max_age_minutes=360）而同步失败时，必须显式报错，绝不静默拿昨日旧数据发提醒
+    with pytest.raises(RuntimeError, match="保养提醒数据更新失败"):
+        dms_client.fetch_maintenance_reminders(force_refresh=False, max_age_minutes=360.0)
+
+    # 显式使用当前数据（skip_crawl -> max_age_minutes=0）时，不请求同步，直接读取当前快照
+    cur = dms_client.fetch_maintenance_reminders(force_refresh=False, max_age_minutes=0.0)
+    assert cur["records"][0]["task_code"] == "TK_OLD"
+
+
+def test_vip_http_only_mode_reads_fresh_dataset_without_blocking_on_sync(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("MHERO_DMS_DATA_DIR", str(tmp_path / "unmounted_dir"))
+    dms_client._CACHE.update({"sig": None, "payload": None})
+    now_str = dms_client.beijing_now().strftime("%Y-%m-%d %H:%M:%S")
+
+    monkeypatch.setattr(
+        dms_client,
+        "_http_get_json",
+        lambda path, *, timeout=10.0: {
+            "ok": True,
+            "dataset": "maintenance_reminders",
+            "synced_at": now_str,
+            "records": [{"vin": "VIN_HTTP", "task_code": "TK_HTTP", "task_type": "首保", "created_at": now_str}],
+        },
+    )
+    monkeypatch.setattr(
+        dms_client,
+        "_http_post_json",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("fresh HTTP dataset must not trigger POST /api/v1/sync")),
+    )
+
+    out = dms_client.fetch_maintenance_reminders(force_refresh=False, max_age_minutes=360.0)
+    assert out["records"][0]["task_code"] == "TK_HTTP"
+
