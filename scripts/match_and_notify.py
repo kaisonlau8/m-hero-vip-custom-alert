@@ -22,11 +22,26 @@ from directory_sync import (  # noqa: E402
 )
 from feishu_client import (  # noqa: E402
     build_vip_alert_card,
+    heroclaw_context,
     resolve_phone_to_open_id,
     send_card_message,
 )
 from import_excel import import_maintenance_reminder_xlsx  # noqa: E402
 from time_utils import beijing_strftime, ensure_beijing_tz  # noqa: E402
+
+try:
+    from mhero_auth.heroclaw import NotifyConfigStore, render_template_text
+except ImportError:  # pragma: no cover
+    NotifyConfigStore = None  # type: ignore[assignment]
+    render_template_text = None  # type: ignore[assignment]
+
+NOTIFY_RULES_PATH = PLUGIN_ROOT / "data" / "heroclaw_notify_rules.json"
+
+
+def get_vip_notify_store(path: Path | None = None):
+    if NotifyConfigStore is None:
+        return None
+    return NotifyConfigStore("vip", path or NOTIFY_RULES_PATH)
 from tracking_bitable import (  # noqa: E402
     STATUS_DONE,
     is_supervisor_role,
@@ -308,6 +323,14 @@ def build_vip_todo_payload(item: dict[str, Any], *, role: str) -> dict[str, str]
     else:
         lines.append("角色说明：区域管理员提醒。")
 
+    n_store = get_vip_notify_store()
+    if n_store is not None and n_store.path.exists() and render_template_text is not None:
+        active_r = n_store.primary_rule_for_trigger("vip_task_matched")
+        if active_r and active_r.get("todo_summary_template"):
+            rendered_sum = render_template_text(active_r["todo_summary_template"], item, system_id="vip")
+            if rendered_sum.strip():
+                summary = rendered_sum.strip()
+
     return {
         "summary": summary,
         "description": "\n".join(lines),
@@ -543,6 +566,33 @@ def notify_matches(
     )
     todo_for_supervisor = bool(todo_cfg["todo_for_supervisor"])
     todo_for_store = bool(todo_cfg["todo_for_store"])
+    send_im_notify = True
+    vip_rule = None
+    n_store = get_vip_notify_store()
+    if n_store is not None and n_store.path.exists():
+        vip_rule = n_store.primary_rule_for_trigger("vip_task_matched")
+        if vip_rule is None:
+            return {
+                "matched": len(matches),
+                "skipped_sent": 0,
+                "skipped_no_recipient": 0,
+                "tracking_upserted": 0,
+                "to_send": 0,
+                "sent": 0,
+                "failed": 0,
+                "todos_created": 0,
+                "todos_failed": 0,
+                "todo_settings": dict(todo_cfg),
+                "dry_run": dry_run,
+                "disabled_by_notify_rule": True,
+                "details": [],
+            }
+        d_mode = str(vip_rule.get("delivery_mode") or "both")
+        send_im_notify = d_mode in ("notify", "both")
+        if todo_settings is None:
+            roles_set = set(vip_rule.get("recipient_roles") or [])
+            todo_for_supervisor = (d_mode in ("todo", "both")) and bool(roles_set & {"supervisor", "national", "admin"})
+            todo_for_store = (d_mode in ("todo", "both")) and ("store" in roles_set)
     store_by_code: dict[str, list[dict[str, str]]] = {}
     store_by_name: dict[str, list[dict[str, str]]] = {}
     if todo_for_store:
@@ -703,6 +753,13 @@ def notify_matches(
                 if is_supervisor_role(role)
                 else "",
             )
+            if vip_rule is not None and render_template_text is not None:
+                c_title = render_template_text(vip_rule.get("title_template", ""), item, system_id="vip")
+                c_body = render_template_text(vip_rule.get("body_template", ""), item, system_id="vip")
+                if c_title:
+                    card["header"]["title"]["content"] = c_title
+                if c_body and card.get("elements") and isinstance(card["elements"][0].get("text"), dict):
+                    card["elements"][0]["text"]["content"] = c_body
             send_attempts += 1
 
             if dry_run:
@@ -724,7 +781,20 @@ def notify_matches(
                 )
                 continue
 
-            resp = send_card_message(oid, card)
+            if send_im_notify:
+                with heroclaw_context(
+                    scene=(vip_rule["name"] if vip_rule else "VIP 客户保养招揽跟进提醒"),
+                    rule_id=(vip_rule["id"] if vip_rule else "vip_maintenance_due"),
+                    recipient_name=rname,
+                    recipient_role=role,
+                    region=str(item.get("region") or ""),
+                    store_code=str(item.get("store_code") or ""),
+                    store_name=str(item.get("store_name") or ""),
+                    biz_key=code,
+                ):
+                    resp = send_card_message(oid, card)
+            else:
+                resp = {"message_id": ""}
             if resp:
                 ok_any = True
                 message_id = resp.get("message_id") or ""

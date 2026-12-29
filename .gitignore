@@ -12,7 +12,10 @@ data/run_manifest.json
 data/recipients_list.json
 config/recipients.json
 config/national_recipients.json
+config/todo_settings.json
 data/store_directory.json
+data/heroclaw_notify_rules.json
+data/.*.lock
 download/*.xlsx
 !download/.gitkeep
 recordings/*

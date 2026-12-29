@@ -1,6 +1,7 @@
 {% macro vip_nav_links() -%}
 <a href="/" class="{{ 'cur' if request.path == '/' }}"><svg class="ai" aria-hidden="true"><use href="#i-dashboard"/></svg>仪表盘</a>
 <a href="/contacts" class="{{ 'cur' if request.path.startswith('/contacts') }}"><svg class="ai" aria-hidden="true"><use href="#i-team"/></svg>联系人</a>
+<a href="/notifications" class="{{ 'cur' if request.path.startswith('/notifications') }}"><svg class="ai" aria-hidden="true"><use href="#i-bell"/></svg>通知管理</a>
 {%- endmacro -%}
 <!DOCTYPE html>
 <html lang="zh-CN">
@@ -42,7 +43,7 @@
       {{ vip_nav_links() }}
     </nav>
   </div></header>
-  <div class="container">
+  <div class="container"{% if request.path != '/' %} data-ds-back="/" data-ds-back-label="仪表盘"{% endif %}>
     {% block content %}{% endblock %}
   </div>
   <footer class="ant-page-footer" style="text-align:center;padding:0 var(--ant-space-4) var(--ant-space-5)">猛士科技 · 交付服务部 · 服务运营 · 刘明轩开发</footer>

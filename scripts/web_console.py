@@ -699,6 +699,41 @@ def api_vip_scheduler_stop():
     return jsonify({"ok": True, "message": "已停止定时等候"})
 
 
+# ── HeroClaw 通知管理统一模块 ──────────────────────────────────
+def _vip_notify_actor() -> str:
+    sess = getattr(g, "mhero_session", None)
+    if sess is not None and getattr(sess, "via", "") != "auth-off":
+        return str(getattr(sess, "display", "") or getattr(sess, "name", "") or "管理员")
+    return "管理员"
+
+
+def _sync_vip_todo_settings(_rules: list[dict]) -> None:
+    if _vip_notify_store is not None:
+        from match_and_notify import save_todo_settings
+
+        save_todo_settings(_vip_notify_store.derive_todo_flags("vip_task_matched"))
+
+
+try:
+    from mhero_auth.heroclaw import NotifyConfigStore as _HCNotifyStore
+    from mhero_auth.notify_ui import register_flask_notify_routes as _hc_register_routes
+
+    _vip_notify_store = _HCNotifyStore(
+        "vip",
+        PLUGIN_ROOT / "data" / "heroclaw_notify_rules.json",
+        on_change=_sync_vip_todo_settings,
+    )
+    _hc_register_routes(
+        app,
+        _vip_notify_store,
+        render_page=lambda panel_html: render_template("notifications.html", panel_html=panel_html),
+        can_edit_fn=_can_edit_todo_settings,
+        actor_fn=_vip_notify_actor,
+    )
+except ImportError:  # pragma: no cover
+    _vip_notify_store = None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="VIP 保养提醒 Web 控制台")
     default_port = int(os.getenv("CONSOLE_PORT") or "9002")

@@ -4,13 +4,37 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import requests
 from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+
+try:
+    from mhero_auth.heroclaw import HeroClawClient, is_heroclaw_enabled
+except ImportError:  # pragma: no cover
+    HeroClawClient = None  # type: ignore[assignment]
+    is_heroclaw_enabled = lambda: False  # type: ignore[assignment]
+
+_heroclaw_ctx = threading.local()
+
+
+@contextmanager
+def heroclaw_context(**meta):
+    prev = getattr(_heroclaw_ctx, "meta", {})
+    _heroclaw_ctx.meta = {**prev, **{k: v for k, v in meta.items() if v is not None}}
+    try:
+        yield
+    finally:
+        _heroclaw_ctx.meta = prev
+
+
+def _ctx_meta() -> dict:
+    return dict(getattr(_heroclaw_ctx, "meta", {}) or {})
 
 from time_utils import beijing_strftime, ensure_beijing_tz  # noqa: E402
 
@@ -105,6 +129,16 @@ def resolve_phone_to_open_id(phone: str) -> str | None:
     if phone in _phone_to_open_id:
         return _phone_to_open_id[phone]
 
+    if HeroClawClient is not None and is_heroclaw_enabled():
+        try:
+            oid = HeroClawClient("vip").resolve_phones([phone]).get(phone)
+            if oid:
+                _phone_to_open_id[phone] = oid
+                _save_recipients_cache()
+                return oid
+        except Exception as exc:  # noqa: BLE001
+            print(f"[WARN] HeroClaw 解析手机号 {phone} 异常，回退直连: {exc}")
+
     resp = requests.post(
         f"{BASE_URL}/contact/v3/users/batch_get_id?user_id_type=open_id",
         headers=_auth_headers(),
@@ -130,10 +164,44 @@ def resolve_phone_to_open_id(phone: str) -> str | None:
 
 
 def send_card_message(open_id: str, card: dict) -> dict | None:
+    if HeroClawClient is not None and is_heroclaw_enabled():
+        meta = _ctx_meta()
+        try:
+            res = HeroClawClient("vip").send_card(
+                open_id,
+                card,
+                scene=str(meta.get("scene") or "VIP 客户保养招揽跟进提醒"),
+                rule_id=str(meta.get("rule_id") or "vip_maintenance_due"),
+                recipient_name=str(meta.get("recipient_name") or ""),
+                recipient_role=str(meta.get("recipient_role") or ""),
+                region=str(meta.get("region") or ""),
+                store_code=str(meta.get("store_code") or ""),
+                store_name=str(meta.get("store_name") or ""),
+                biz_key=str(meta.get("biz_key") or ""),
+            )
+            return (res.get("notify_result") or {"message_id": res.get("message_id", "om_heroclaw")}) if res.get("notify_ok") else None
+        except Exception as exc:  # noqa: BLE001
+            print(f"[ERROR] HeroClaw 发送 VIP 卡片失败: {exc}")
+            return None
     return _send_message(open_id, msg_type="interactive", content=json.dumps(card))
 
 
 def send_text_message(open_id: str, text: str) -> dict | None:
+    if HeroClawClient is not None and is_heroclaw_enabled():
+        meta = _ctx_meta()
+        try:
+            res = HeroClawClient("vip").send_text(
+                open_id,
+                text,
+                scene=str(meta.get("scene") or "VIP 服务运行状态提醒"),
+                rule_id=str(meta.get("rule_id") or "vip_service_health"),
+                recipient_name=str(meta.get("recipient_name") or ""),
+                recipient_role=str(meta.get("recipient_role") or "admin"),
+            )
+            return (res.get("notify_result") or {"message_id": res.get("message_id", "om_heroclaw")}) if res.get("notify_ok") else None
+        except Exception as exc:  # noqa: BLE001
+            print(f"[ERROR] HeroClaw 发送文本失败: {exc}")
+            return None
     return _send_message(open_id, msg_type="text", content=json.dumps({"text": text}))
 
 
@@ -141,6 +209,13 @@ def patch_card_message(message_id: str, card: dict) -> dict | None:
     """更新已发送的交互卡片内容。"""
     if not message_id:
         return None
+    if HeroClawClient is not None and is_heroclaw_enabled():
+        try:
+            res = HeroClawClient("vip").patch_card(message_id, card, scene="督导确认已提醒门店闭环")
+            return (res.get("data") or {"message_id": message_id}) if res.get("ok") else None
+        except Exception as exc:  # noqa: BLE001
+            print(f"[ERROR] HeroClaw 更新卡片失败: {exc}")
+            return None
     try:
         resp = requests.patch(
             f"{BASE_URL}/im/v1/messages/{message_id}",
