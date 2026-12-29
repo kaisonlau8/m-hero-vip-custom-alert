@@ -980,8 +980,10 @@ def notify_matches(
 
 
 def run_match_and_notify(
-    xlsx_path: str | Path,
+    xlsx_path: str | Path | None = None,
     *,
+    tasks: list[dict[str, Any]] | None = None,
+    source_label: str = "",
     dry_run: bool = False,
     test_phone: str | None = None,
 ) -> dict:
@@ -989,14 +991,18 @@ def run_match_and_notify(
     if not vip_cache:
         raise RuntimeError("VIP 缓存为空，请先运行 bitable_sync.py")
 
-    tasks = import_maintenance_reminder_xlsx(xlsx_path)
+    if tasks is None:
+        if not xlsx_path:
+            raise ValueError("必须提供保养提醒任务列表或 Excel 文件路径")
+        tasks = import_maintenance_reminder_xlsx(xlsx_path)
+    label = source_label or (str(xlsx_path) if xlsx_path else "dms_hub:maintenance_reminders")
     matches = match_vip_tasks(tasks, vip_cache)
     recipients = load_recipients_list()
     notify_result = notify_matches(
         matches, recipients, dry_run=dry_run, test_phone=test_phone
     )
     return {
-        "xlsx": str(xlsx_path),
+        "xlsx": label,
         "task_count": len(tasks),
         "vip_cache_count": len(vip_cache),
         "recipient_count": len(recipients),

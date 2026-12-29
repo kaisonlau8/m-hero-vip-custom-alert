@@ -9,7 +9,7 @@
 | 本地控制台 | `http://127.0.0.1:9002` |
 | 卡片回调 | `POST /feishu/card`（公网经 cloudflared 指向 `:9002`，hostname 不入库） |
 | 黄页（本地） | `http://127.0.0.1:9004` |
-| 共享会话 | 与事故车、区域报表共用 DMS Chromium（[shared-browser-session.md](docs/shared-browser-session.md)） |
+| DMS 数据来源 | 从 **DMS 数据同步控制台**（`http://127.0.0.1:9003` / `MHERO_DMS_DATA_DIR`）获取保养提醒任务数据 |
 
 ## 能力
 
@@ -119,7 +119,7 @@ curl -s https://<your-hostname>/feishu/card
 | `scripts/feishu_client.py` | HeroClaw 发卡 / 更新卡 |
 | `scripts/tracking_bitable.py` | 跟踪表 create/upsert/回写 |
 | `scripts/web_console.py` | `:9002` 控制台 + `/feishu/card` 回调 |
-| `scripts/crawl_maintenance_reminder.py` | DMS 导出爬虫 |
+| `scripts/dms_client.py` | 从 DMS 数据同步控制台读取保养提醒任务或请求刷新 |
 | `scripts/pipeline.py` / `scheduler.py` | 流水线与定时 |
 
 ## 数据文件
@@ -163,9 +163,6 @@ curl -s https://<your-hostname>/feishu/card
 - `run.sh` / `.env`：`TZ=Asia/Shanghai`  
 - launchd plist：`EnvironmentVariables.TZ=Asia/Shanghai`  
 
-## 爬虫说明
+## 数据中台对接说明
 
-基线脚本：`scripts/crawl_maintenance_reminder.py`  
-路由：`#/aftermarketMange/customerManagement/maintenanceReminderTask`  
-
-若页面按钮选择器与基线不一致，请用控制台录制器操作一遍，再根据 `recordings/*/events.jsonl` 微调选择器。
+本系统不再内置 DMS 浏览器爬虫或会话保活，所有 DMS 采集统一由 **DMS 数据同步控制台**（`:9003`）执行。通过 `MHERO_DMS_DATA_DIR` 热读中台发布的 `maintenance_reminders.json`，或在需要实时刷新时调用 `POST /api/v1/sync`。

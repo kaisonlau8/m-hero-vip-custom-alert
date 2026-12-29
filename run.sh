@@ -99,10 +99,7 @@ case "$MODE" in
     exec "$PYTHON" "$ROOT/scripts/scheduler.py" "${ARGS[@]}"
     ;;
   prod)
-    echo "VIP 保养提醒 — 正式模式（保活 + 定时调度）"
-    "$PYTHON" "$ROOT/scripts/keepalive_browser.py" &
-    KEEPALIVE_PID=$!
-    trap "kill $KEEPALIVE_PID 2>/dev/null; exit 0" SIGINT SIGTERM
+    echo "VIP 保养提醒 — 正式模式（00:00 名单同步 / 09:00 匹配发送）"
     exec "$PYTHON" "$ROOT/scripts/scheduler.py"
     ;;
   *)

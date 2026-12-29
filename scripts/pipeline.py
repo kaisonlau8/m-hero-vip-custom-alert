@@ -1,4 +1,4 @@
-"""VIP 保养提醒一键流水线：同步可选 → 爬取 → 匹配发送。"""
+"""VIP 保养提醒一键流水线：同步名单（可选）→ 从 DMS 数据中台获取保养任务 → 匹配发送。"""
 
 from __future__ import annotations
 
@@ -9,10 +9,11 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PLUGIN_ROOT = SCRIPT_DIR.parent
-sys.path.insert(0, str(SCRIPT_DIR))
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
 
 from bitable_sync import sync_all  # noqa: E402
-from crawl_maintenance_reminder import crawl  # noqa: E402
+from dms_client import fetch_maintenance_reminders  # noqa: E402
 from import_excel import find_latest_download  # noqa: E402
 from match_and_notify import run_match_and_notify  # noqa: E402
 from time_utils import beijing_strftime, ensure_beijing_tz  # noqa: E402
@@ -25,6 +26,7 @@ MANIFEST_PATH = PLUGIN_ROOT / "data" / "run_manifest.json"
 def run_pipeline(
     *,
     skip_crawl: bool = False,
+    force_refresh: bool = False,
     import_xlsx: str | None = None,
     sync_first: bool = False,
     dry_run: bool = False,
@@ -41,26 +43,47 @@ def run_pipeline(
         except Exception as exc:
             steps["directory_error"] = str(exc)
 
-    xlsx_path: Path | None = None
     if import_xlsx:
         xlsx_path = Path(import_xlsx).expanduser().resolve()
-        steps["crawl"] = {"status": "skipped_import", "file": str(xlsx_path)}
-    elif skip_crawl:
-        xlsx_path = find_latest_download(PLUGIN_ROOT / "download")
-        if not xlsx_path:
-            raise RuntimeError("download/ 下没有可用的 xlsx，请先爬取或指定 --import-xlsx")
-        steps["crawl"] = {"status": "skipped_latest", "file": str(xlsx_path)}
+        steps["dms_data"] = {"status": "import_xlsx", "file": str(xlsx_path)}
+        notify = run_match_and_notify(
+            xlsx_path, dry_run=dry_run, test_phone=test_phone
+        )
     else:
-        crawl_result = crawl(output_dir=PLUGIN_ROOT / "download")
-        steps["crawl"] = crawl_result
-        if crawl_result.get("file"):
-            xlsx_path = Path(crawl_result["file"])
-        if not xlsx_path or not xlsx_path.exists():
-            raise RuntimeError(f"爬取失败: {crawl_result.get('status')}")
+        try:
+            payload = fetch_maintenance_reminders(
+                force_refresh=bool(force_refresh and not skip_crawl),
+                max_age_minutes=(0.0 if skip_crawl else 360.0),
+            )
+            records = list(payload.get("records") or [])
+            synced_at = str(payload.get("synced_at") or "")
+            source_file = str(payload.get("source_file") or "maintenance_reminders")
+            steps["dms_data"] = {
+                "status": "ok",
+                "source": "dms_hub",
+                "synced_at": synced_at,
+                "record_count": len(records),
+                "source_file": source_file,
+            }
+            notify = run_match_and_notify(
+                None,
+                tasks=records,
+                source_label=f"{source_file} ({synced_at})" if synced_at else source_file,
+                dry_run=dry_run,
+                test_phone=test_phone,
+            )
+        except Exception as hub_exc:
+            if not skip_crawl:
+                raise
+            # 仅在显式使用本地最新数据且中台尚未初始化时兼容历史 download/*.xlsx
+            fallback_xlsx = find_latest_download(PLUGIN_ROOT / "download")
+            if not fallback_xlsx:
+                raise RuntimeError(f"无法获取保养提醒数据：{hub_exc}") from hub_exc
+            steps["dms_data"] = {"status": "local_fallback", "file": str(fallback_xlsx)}
+            notify = run_match_and_notify(
+                fallback_xlsx, dry_run=dry_run, test_phone=test_phone
+            )
 
-    notify = run_match_and_notify(
-        xlsx_path, dry_run=dry_run, test_phone=test_phone
-    )
     steps["notify"] = notify
     steps["finished_at"] = beijing_strftime("%Y-%m-%d %H:%M:%S")
     steps["ok"] = True
@@ -75,7 +98,8 @@ def run_pipeline(
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--skip-crawl", action="store_true")
+    parser.add_argument("--skip-crawl", action="store_true", help="直接使用当前最新数据，不请求重新同步")
+    parser.add_argument("--force-refresh", action="store_true", help="强制请求数据中台刷新一次 DMS 保养提醒数据")
     parser.add_argument("--import-xlsx", default="")
     parser.add_argument("--sync-first", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
@@ -84,6 +108,7 @@ def main() -> int:
     try:
         run_pipeline(
             skip_crawl=args.skip_crawl,
+            force_refresh=args.force_refresh,
             import_xlsx=args.import_xlsx or None,
             sync_first=args.sync_first,
             dry_run=args.dry_run,
