@@ -165,6 +165,21 @@ def resolve_phone_to_open_id(phone: str) -> str | None:
     return open_id
 
 
+def _resolved_recipient_name(open_id: str, meta: dict) -> str:
+    raw = str(meta.get("recipient_name") or "").strip()
+    if raw and raw not in ("指定接收人", "原待办接收人", "测试接收人", "控制台测试接收人", "系统管理员", "TEST"):
+        return raw
+    try:
+        from directory_sync import resolve_person_name
+
+        found = resolve_person_name(open_id=open_id, name=raw)
+        if found:
+            return found
+    except Exception:  # noqa: BLE001
+        pass
+    return raw
+
+
 def send_card_message(open_id: str, card: dict) -> dict | None:
     if HeroClawClient is not None and is_heroclaw_enabled():
         meta = _ctx_meta()
@@ -174,7 +189,7 @@ def send_card_message(open_id: str, card: dict) -> dict | None:
                 card,
                 scene=str(meta.get("scene") or "VIP 客户保养招揽跟进提醒"),
                 rule_id=str(meta.get("rule_id") or "vip_maintenance_due"),
-                recipient_name=str(meta.get("recipient_name") or ""),
+                recipient_name=_resolved_recipient_name(open_id, meta),
                 recipient_role=str(meta.get("recipient_role") or ""),
                 region=str(meta.get("region") or ""),
                 store_code=str(meta.get("store_code") or ""),
@@ -197,7 +212,7 @@ def send_text_message(open_id: str, text: str) -> dict | None:
                 text,
                 scene=str(meta.get("scene") or "VIP 服务运行状态提醒"),
                 rule_id=str(meta.get("rule_id") or "vip_service_health"),
-                recipient_name=str(meta.get("recipient_name") or ""),
+                recipient_name=_resolved_recipient_name(open_id, meta),
                 recipient_role=str(meta.get("recipient_role") or "admin"),
             )
             return (res.get("notify_result") or {"message_id": res.get("message_id", "om_heroclaw")}) if res.get("notify_ok") else None

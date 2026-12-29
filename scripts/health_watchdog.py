@@ -20,6 +20,7 @@ from dotenv import load_dotenv
 
 load_dotenv(PLUGIN_ROOT / ".env")
 
+from directory_sync import resolve_person_name  # noqa: E402
 from feishu_client import heroclaw_context, resolve_phone_to_open_id, send_card_message, send_text_message  # noqa: E402
 from time_utils import beijing_strftime, ensure_beijing_tz  # noqa: E402
 
@@ -97,6 +98,13 @@ def resolve_alert_open_id() -> str | None:
     return resolve_phone_to_open_id(phone)
 
 
+def _resolve_alert_recipient() -> tuple[str | None, str]:
+    oid = resolve_alert_open_id()
+    phone = (os.getenv("WATCHDOG_MOBILE") or os.getenv("ADMIN_MOBILE") or "").strip()
+    name = resolve_person_name(open_id=oid or "", phone=phone) or "管理员"
+    return oid, name
+
+
 def maybe_alert(state: dict, *, ok: bool, detail: str, url: str, cooldown_sec: int) -> None:
     now = time.time()
     h_store, h_rule = _active_health_rule()
@@ -116,12 +124,18 @@ def maybe_alert(state: dict, *, ok: bool, detail: str, url: str, cooldown_sec: i
     if ok:
         if not state.get("healthy", True):
             # 恢复通知
-            oid = resolve_alert_open_id()
+            oid, admin_name = _resolve_alert_recipient()
             if oid and (rule_dict is None or str(rule_dict.get("delivery_mode") or "notify") in ("notify", "both")):
-                with heroclaw_context(system_id="vip", rule_id=(rule_dict or {}).get("id", "vip_service_health"), scene="服务状态恢复通知"):
+                with heroclaw_context(
+                    system_id="vip",
+                    rule_id=(rule_dict or {}).get("id", "vip_service_health"),
+                    scene="服务状态恢复通知",
+                    recipient_name=admin_name,
+                    recipient_role="admin",
+                ):
                     send_text_message(
                         oid,
-                        f"✅ VIP 保养提醒服务已恢复\n时间：{beijing_strftime('%Y-%m-%d %H:%M:%S')}\n探测：{url}",
+                        f"【VIP 保养提醒】服务已恢复\n恢复时间：{beijing_strftime('%Y-%m-%d %H:%M:%S')}",
                     )
             print(f"[{beijing_strftime('%Y-%m-%d %H:%M:%S')}] recovered, notified")
         state["healthy"] = True
@@ -137,12 +151,12 @@ def maybe_alert(state: dict, *, ok: bool, detail: str, url: str, cooldown_sec: i
     last_alert = float(state.get("last_alert_at") or 0)
     # 连续失败 ≥2 次再告警，且遵守冷却
     if state["fail_streak"] >= 2 and (now - last_alert) >= eff_cooldown:
-        oid = resolve_alert_open_id()
+        oid, admin_name = _resolve_alert_recipient()
         if rule_dict is not None and h_store is not None:
             try:
                 from mhero_auth.heroclaw import dispatch_rule_to_recipients
 
-                recips = [{"name": "系统管理员", "open_id": oid, "role": "admin"}] if oid else []
+                recips = [{"name": admin_name, "open_id": oid, "role": "admin"}] if oid else []
                 res = dispatch_rule_to_recipients(
                     h_store,
                     rule_dict,
@@ -163,14 +177,19 @@ def maybe_alert(state: dict, *, ok: bool, detail: str, url: str, cooldown_sec: i
             except Exception:
                 pass
         if oid:
-            with heroclaw_context(system_id="vip", rule_id="vip_service_health", scene="VIP 服务运行状态提醒"):
+            with heroclaw_context(
+                system_id="vip",
+                rule_id="vip_service_health",
+                scene="VIP 服务运行状态提醒",
+                recipient_name=admin_name,
+                recipient_role="admin",
+            ):
                 send_text_message(
                     oid,
-                    "🚨 VIP 保养提醒服务异常\n"
-                    f"时间：{beijing_strftime('%Y-%m-%d %H:%M:%S')}\n"
-                    f"探测：{url}\n"
-                    f"原因：{detail}\n"
-                    f"连续失败：{state['fail_streak']} 次",
+                    "【VIP 保养提醒】服务运行异常\n"
+                    f"检测时间：{beijing_strftime('%Y-%m-%d %H:%M:%S')}\n"
+                    f"异常原因：{detail}\n"
+                    f"连续失败：{state['fail_streak']} 次，请及时核查。",
                 )
             state["last_alert_at"] = now
             print(f"[{beijing_strftime('%Y-%m-%d %H:%M:%S')}] ALERT sent: {detail}")

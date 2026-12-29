@@ -146,7 +146,7 @@ def _format_todo_settings_saved_msg(saved: dict[str, bool]) -> str:
 
 @app.route("/contacts")
 def contacts_page():
-    from directory_sync import load_directory, load_sync_state, national_rows_for_page
+    from directory_sync import build_staff_directory, load_directory, load_sync_state, national_rows_for_page
     from match_and_notify import load_todo_settings
 
     directory = load_directory()
@@ -169,6 +169,7 @@ def contacts_page():
         "contacts.html",
         store_list=store_list,
         national_list=national_rows_for_page(),
+        staff_options=build_staff_directory(directory),
         sync_state=load_sync_state(),
         todo_settings=load_todo_settings(),
         can_edit_todo_settings=_can_edit_todo_settings(),
@@ -229,37 +230,87 @@ def contacts_sync():
         return redirect(url_for("contacts_page", sync_ok="0", sync_msg=f"同步失败：{exc}"))
 
 
+@app.route("/api/contacts/national", methods=["GET", "POST"])
+def api_contacts_national():
+    from directory_sync import build_staff_directory, national_rows_for_page, upsert_national_recipient
+
+    if request.method == "GET":
+        return jsonify(
+            {
+                "ok": True,
+                "items": national_rows_for_page(),
+                "staff_options": build_staff_directory(),
+                "can_edit": _can_edit_todo_settings(),
+            }
+        )
+
+    denied = _require_todo_admin(as_json=True)
+    if denied is not None:
+        return denied
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"ok": False, "error": "请求参数格式不正确"}), 400
+    ok, err = upsert_national_recipient(
+        name=str(payload.get("name") or ""),
+        levels=payload.get("levels") if isinstance(payload.get("levels"), list) else [],
+        orig_name=str(payload.get("orig_name") or ""),
+        orig_open_id=str(payload.get("orig_open_id") or ""),
+        open_id=str(payload.get("open_id") or ""),
+        phone=str(payload.get("phone") or ""),
+    )
+    if not ok:
+        return jsonify({"ok": False, "error": err}), 400
+    return jsonify({"ok": True, "items": national_rows_for_page()})
+
+
+@app.route("/api/contacts/national/delete", methods=["POST"])
+def api_contacts_national_delete():
+    from directory_sync import delete_national_recipient, national_rows_for_page
+
+    denied = _require_todo_admin(as_json=True)
+    if denied is not None:
+        return denied
+    payload = request.get_json(silent=True) or {}
+    name = str(payload.get("name") or "").strip()
+    open_id = str(payload.get("open_id") or "").strip()
+    if not name and not open_id:
+        return jsonify({"ok": False, "error": "未指定要删除的收件人"}), 400
+    delete_national_recipient(name=name, open_id=open_id)
+    return jsonify({"ok": True, "items": national_rows_for_page()})
+
+
 @app.route("/contacts/national/add", methods=["POST"])
 def contacts_national_add():
-    from directory_sync import load_national_recipients, save_national_recipients
+    denied = _require_todo_admin(as_json=False)
+    if denied is not None:
+        return denied
+    from directory_sync import upsert_national_recipient
 
-    name = str(request.form.get("name") or "").strip()
-    phone = str(request.form.get("phone") or "").strip()
-    levels = request.form.getlist("levels")
-    if name or phone:
-        current = [
-            item
-            for item in load_national_recipients()
-            if item.get("name") != name and item.get("phone") != phone
-        ]
-        current.append({"name": name, "phone": phone, "open_id": "", "levels": levels})
-        save_national_recipients(current)
+    ok, _ = upsert_national_recipient(
+        name=str(request.form.get("name") or ""),
+        levels=request.form.getlist("levels"),
+        orig_name=str(request.form.get("orig_name") or ""),
+        orig_open_id=str(request.form.get("orig_open_id") or ""),
+        open_id=str(request.form.get("open_id") or ""),
+        phone=str(request.form.get("phone") or ""),
+    )
+    if ok:
         return redirect(url_for("contacts_page", sync_ok="1", sync_msg="已保存全国收件人"))
     return redirect(url_for("contacts_page"))
 
 
 @app.route("/contacts/national/delete", methods=["POST"])
 def contacts_national_delete():
-    from directory_sync import load_national_recipients, save_national_recipients
+    denied = _require_todo_admin(as_json=False)
+    if denied is not None:
+        return denied
+    from directory_sync import delete_national_recipient
 
-    name = str(request.form.get("name") or "").strip()
-    phone = str(request.form.get("phone") or "").strip()
-    kept = [
-        item
-        for item in load_national_recipients()
-        if not (item.get("name") == name and item.get("phone") == phone)
-    ]
-    save_national_recipients(kept)
+    delete_national_recipient(
+        name=str(request.form.get("name") or ""),
+        open_id=str(request.form.get("open_id") or ""),
+        phone=str(request.form.get("phone") or ""),
+    )
     return redirect(url_for("contacts_page", sync_ok="1", sync_msg="已删除全国收件人"))
 
 
@@ -712,7 +763,15 @@ def _in_vip_config_sync() -> bool:
 def _vip_notify_actor() -> str:
     sess = getattr(g, "mhero_session", None)
     if sess is not None and getattr(sess, "via", "") != "auth-off":
-        return str(getattr(sess, "display", "") or getattr(sess, "name", "") or "管理员")
+        raw = str(getattr(sess, "display", "") or getattr(sess, "name", "") or "").strip()
+        if raw:
+            try:
+                from directory_sync import resolve_person_name
+
+                resolved = resolve_person_name(phone=raw, name=raw)
+                return resolved or raw
+            except Exception:  # noqa: BLE001
+                return raw
     return "管理员"
 
 
@@ -804,11 +863,14 @@ def _render_vip_contacts_linkage_card() -> str:
 </style>
 <section class="vip-link-card" id="vip-contacts-linkage-card">
   <div class="vip-link-head">
-    <h2 class="vip-link-title">收件目录与执行节奏</h2>
+    <h2 class="vip-link-title">收件目录</h2>
     <a class="ant-btn ant-btn-sm" href="/contacts">管理门店联系人与全国收件人</a>
   </div>
-  <div class="vip-link-meta">当前已接入门店 <strong>{store_count}</strong> 家；每日 00:00 更新名单与目录，09:00 自动匹配并下发 VIP 保养提醒，督导确认「已提醒门店」后自动闭环关联待办。</div>
-  <div class="vip-link-nat">{nat_html}</div>
+  <div class="vip-link-nat">
+    <span class="hc-tag hc-tag-role">门店 {store_count} 家</span>
+    <span class="hc-tag hc-tag-role">每日 00:00 / 09:00</span>
+    {nat_html}
+  </div>
 </section>
 """
 

@@ -859,6 +859,8 @@ def test_web_todo_settings_routes_ui_persistence_and_rbac(monkeypatch):
         client.set_cookie(auth.cfg.cookie_name, _cookie_for(f"u_{role}", role))
         assert client.post("/contacts/todo-settings", data={"todo_for_store": "1"}).status_code == 403
         assert client.post("/api/todo-settings", json={"todo_for_store": False}).status_code == 403
+        assert client.post("/api/contacts/national", json={"name": "x", "open_id": "ou_1"}).status_code == 403
+        assert client.post("/api/contacts/national/delete", json={"name": "x"}).status_code == 403
         assert client.post("/api/notifications/rules", json={"id": "vip_maintenance_due", "name": "x"}).status_code == 403
         if role in ("supervisor", "readonly_admin"):
             r_ro = client.get("/notifications")

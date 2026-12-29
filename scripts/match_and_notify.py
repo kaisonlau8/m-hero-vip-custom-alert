@@ -20,6 +20,7 @@ from directory_sync import (  # noqa: E402
     load_directory,
     load_national_recipients,
     national_level_matches,
+    resolve_person_name,
 )
 from feishu_client import (  # noqa: E402
     build_vip_alert_card,
@@ -716,10 +717,11 @@ def notify_matches(
         oid = resolve_phone_to_open_id(test_phone) if not dry_run else f"dry_run:{test_phone}"
         if not oid and not dry_run:
             raise RuntimeError(f"测试手机号无法解析 open_id: {test_phone}")
-        # 测试默认按督导，便于验证按钮与闭环
+        # 测试默认按督导，便于验证按钮与闭环，同时解析测试接收人真实姓名
+        test_name = resolve_person_name(open_id=oid or "", phone=test_phone) or "测试接收人"
         test_targets = [
             {
-                "name": "TEST",
+                "name": test_name,
                 "open_id": oid or f"dry_run:{test_phone}",
                 "role": "supervisor",
             }
@@ -820,8 +822,16 @@ def notify_matches(
 
         for t in targets:
             role = _normalize_role(t)
-            rname = t.get("name") or t.get("open_id") or ""
             oid = t.get("open_id") or ""
+            rname = (
+                resolve_person_name(
+                    open_id=oid,
+                    phone=str(t.get("phone") or ""),
+                    name=str(t.get("name") or ""),
+                )
+                or str(t.get("name") or "").strip()
+                or "区域督导"
+            )
             tracking_record_id = ""
             tracking_status = ""
 
@@ -1000,6 +1010,10 @@ def notify_matches(
                             {"name": rname, "role": rec_role, "action": "skip_duplicate"}
                         )
                     continue
+                rname = (
+                    resolve_person_name(open_id=oid, phone=phone, name=str(person.get("name") or ""))
+                    or rname
+                )
                 sent_ids.add(oid)
                 card, nat_use_text, nat_text = _render_vip_rule_message(
                     item,
@@ -1107,6 +1121,10 @@ def notify_matches(
                     mgr_oid = f"dry_run:{mgr_phone}"
                 if not mgr_oid:
                     continue
+                mgr_name = (
+                    resolve_person_name(open_id=mgr_oid, phone=mgr_phone, name=str(mgr.get("name") or ""))
+                    or mgr_name
+                )
 
                 if vip_rule is not None and allow_store_role and send_im_notify and mgr_oid not in sent_ids:
                     sent_ids.add(mgr_oid)

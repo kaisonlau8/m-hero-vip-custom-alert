@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -565,5 +566,276 @@ def national_rows_for_page() -> list[dict]:
         open_id = item.get("open_id") or ""
         if not open_id and item.get("phone"):
             open_id = cached_open_id(item["phone"])
-        rows.append({**item, "open_id": open_id, "resolved": bool(open_id)})
+        rows.append(
+            {
+                "name": item.get("name") or "",
+                "open_id": open_id,
+                "levels": list(item.get("levels") or []),
+                "resolved": bool(open_id),
+            }
+        )
     return rows
+
+
+def upsert_national_recipient(
+    *,
+    name: str,
+    levels: list[str] | None = None,
+    orig_name: str = "",
+    orig_open_id: str = "",
+    open_id: str = "",
+    phone: str = "",
+) -> tuple[bool, str]:
+    clean_name = str(name or "").strip()
+    clean_orig_name = str(orig_name or "").strip()
+    clean_orig_oid = str(orig_open_id or "").strip()
+    clean_oid = str(open_id or "").strip()
+    clean_phone = _normalize_phone(phone)
+    clean_levels = _normalize_levels(levels or [])
+    if not clean_name:
+        return False, "请填写姓名"
+
+    current = load_national_recipients()
+    prev_item = None
+    kept = []
+    for item in current:
+        is_match = False
+        if clean_orig_oid and item.get("open_id") == clean_orig_oid:
+            is_match = True
+        elif clean_orig_name and item.get("name") == clean_orig_name:
+            is_match = True
+        elif not clean_orig_name and not clean_orig_oid:
+            if (clean_oid and item.get("open_id") == clean_oid) or (item.get("name") == clean_name):
+                is_match = True
+        if is_match and prev_item is None:
+            prev_item = item
+            continue
+        kept.append(item)
+
+    eff_phone = clean_phone or (str(prev_item.get("phone") or "").strip() if prev_item else "")
+    eff_oid = clean_oid or (str(prev_item.get("open_id") or "").strip() if prev_item else "")
+    if not eff_oid and not eff_phone:
+        return False, "请从员工目录选择人员，或填写 11 位手机号"
+
+    if clean_phone and prev_item and clean_phone != str(prev_item.get("phone") or "").strip() and not clean_oid:
+        eff_oid = ""
+
+    kept.append(
+        {
+            "name": clean_name,
+            "phone": eff_phone,
+            "open_id": eff_oid,
+            "levels": clean_levels,
+        }
+    )
+    save_national_recipients(kept)
+    return True, ""
+
+
+def delete_national_recipient(*, name: str = "", open_id: str = "", phone: str = "") -> bool:
+    clean_name = str(name or "").strip()
+    clean_oid = str(open_id or "").strip()
+    clean_phone = _normalize_phone(phone)
+    if not clean_name and not clean_oid and not clean_phone:
+        return False
+    current = load_national_recipients()
+    kept = []
+    removed = False
+    for item in current:
+        match_oid = bool(clean_oid and item.get("open_id") == clean_oid)
+        match_name = bool(clean_name and item.get("name") == clean_name)
+        match_phone = bool(clean_phone and _normalize_phone(item.get("phone")) == clean_phone)
+        if match_oid or (match_name and (not clean_phone or match_phone)) or (not clean_name and match_phone):
+            removed = True
+            continue
+        kept.append(item)
+    if removed:
+        save_national_recipients(kept)
+    return removed
+
+
+_GENERIC_NAMES = frozenset({
+    "",
+    "指定接收人",
+    "原待办接收人",
+    "测试接收人",
+    "控制台测试接收人",
+    "门店联络人",
+    "全国收件人",
+    "额外接收人",
+    "外部接收人",
+    "外部测试账号",
+    "系统管理员",
+    "TEST",
+    "test",
+})
+_PHONE_LIKE_RE = re.compile(r"^(?:\+?86[- ]?)?1[3-9]\d{9}$")
+_MASKED_PHONE_RE = re.compile(r"^1[3-9]\d\*{3,5}\d{3,4}$")
+
+
+def _clean_mobile_digits(raw: Any) -> str:
+    s = re.sub(r"\D+", "", str(raw or ""))
+    if len(s) == 13 and s.startswith("86"):
+        s = s[2:]
+    return s
+
+
+def _is_generic_or_phone(raw: Any) -> bool:
+    txt = str(raw or "").strip()
+    if not txt or txt in _GENERIC_NAMES:
+        return True
+    if txt.startswith("尾号"):
+        return True
+    return bool(_PHONE_LIKE_RE.match(txt) or _MASKED_PHONE_RE.match(txt))
+
+
+def _build_person_index(directory: dict | None = None) -> tuple[dict[str, str], dict[str, str], dict[str, list[str]], list[dict]]:
+    dir_data = directory if isinstance(directory, dict) else load_directory()
+    oid_to_name: dict[str, str] = {}
+    phone_to_name: dict[str, str] = {}
+    masked_to_names: dict[str, list[str]] = {}
+    staff_by_oid: dict[str, dict] = {}
+    role_rank = {"全国收件人": 0, "区域服务督导": 1, "区域管理员": 2, "门店售后负责人": 3}
+
+    def _register(name: str, open_id: str, phone: str, *, role_label: str, region: str = "", store_name: str = "") -> None:
+        clean_name = str(name or "").strip()
+        clean_oid = str(open_id or "").strip()
+        clean_ph = _clean_mobile_digits(phone)
+        if not clean_oid and clean_ph:
+            clean_oid = cached_open_id(clean_ph)
+        if _is_generic_or_phone(clean_name):
+            return
+        if clean_oid and clean_oid not in oid_to_name:
+            oid_to_name[clean_oid] = clean_name
+        if clean_ph:
+            if clean_ph not in phone_to_name:
+                phone_to_name[clean_ph] = clean_name
+            if len(clean_ph) == 11:
+                masked = f"{clean_ph[:3]}****{clean_ph[-4:]}"
+                lst = masked_to_names.setdefault(masked, [])
+                if clean_name not in lst:
+                    lst.append(clean_name)
+        if clean_oid:
+            cur = staff_by_oid.get(clean_oid)
+            if cur is None or role_rank.get(role_label, 9) < role_rank.get(cur["role_label"], 9):
+                staff_by_oid[clean_oid] = {
+                    "name": clean_name,
+                    "open_id": clean_oid,
+                    "role_label": role_label,
+                    "region": str(region or "").strip(),
+                    "store_name": str(store_name or "").strip(),
+                }
+
+    try:
+        for nr in load_national_recipients():
+            _register(
+                str(nr.get("name") or ""),
+                str(nr.get("open_id") or ""),
+                str(nr.get("phone") or ""),
+                role_label="全国收件人",
+            )
+    except Exception:  # noqa: BLE001
+        pass
+
+    try:
+        from bitable_sync import load_recipients_list
+
+        for rec in load_recipients_list() or []:
+            if not isinstance(rec, dict):
+                continue
+            r_lbl = "区域服务督导" if str(rec.get("role") or "").strip() == "supervisor" else "区域管理员"
+            reg_str = "、".join(str(x) for x in (rec.get("regions") or []) if str(x).strip())
+            _register(
+                str(rec.get("name") or ""),
+                str(rec.get("open_id") or ""),
+                str(rec.get("phone") or ""),
+                role_label=r_lbl,
+                region=reg_str,
+            )
+    except Exception:  # noqa: BLE001
+        pass
+
+    for store in dir_data.get("stores") or []:
+        if not isinstance(store, dict):
+            continue
+        s_name = str(store.get("name") or "").strip()
+        s_region = str(store.get("region") or "").strip()
+        sup = store.get("supervisor") or {}
+        if isinstance(sup, dict):
+            _register(
+                str(sup.get("name") or ""),
+                str(sup.get("open_id") or ""),
+                str(sup.get("phone") or ""),
+                role_label="区域服务督导",
+                region=s_region,
+                store_name=s_name,
+            )
+        mgrs = list(store.get("service_managers") or [])
+        if isinstance(store.get("service_manager"), dict):
+            mgrs.append(store["service_manager"])
+        for mgr in mgrs:
+            if not isinstance(mgr, dict):
+                continue
+            _register(
+                str(mgr.get("name") or ""),
+                str(mgr.get("open_id") or ""),
+                str(mgr.get("phone") or ""),
+                role_label="门店售后负责人",
+                region=s_region,
+                store_name=s_name,
+            )
+
+    staff_list = sorted(
+        staff_by_oid.values(),
+        key=lambda x: (role_rank.get(x["role_label"], 9), x["region"], x["name"]),
+    )
+    return oid_to_name, phone_to_name, masked_to_names, staff_list
+
+
+def build_staff_directory(directory: dict | None = None) -> list[dict]:
+    """返回供前端按姓名搜索选择的去重员工目录（不含明文手机号）。"""
+    _, _, _, staff_list = _build_person_index(directory)
+    return staff_list
+
+
+def resolve_person_name(
+    *,
+    open_id: str = "",
+    phone: str = "",
+    name: str = "",
+    directory: dict | None = None,
+) -> str:
+    """将 open_id / 手机号 / 脱敏手机号解析为真实用户姓名；严禁返回手机号。"""
+    clean_name = str(name or "").strip()
+    if not _is_generic_or_phone(clean_name):
+        return clean_name
+
+    oid_to_name, phone_to_name, masked_to_names, _ = _build_person_index(directory)
+    clean_oid = str(open_id or "").strip()
+    if clean_oid and clean_oid in oid_to_name:
+        return oid_to_name[clean_oid]
+
+    raw_phone = str(phone or "").strip()
+    if _MASKED_PHONE_RE.match(raw_phone):
+        cands = masked_to_names.get(raw_phone) or []
+        if len(cands) == 1:
+            return cands[0]
+
+    clean_ph = _clean_mobile_digits(raw_phone or (clean_name if _PHONE_LIKE_RE.match(clean_name) else ""))
+    if clean_ph:
+        if clean_ph in phone_to_name:
+            return phone_to_name[clean_ph]
+        mapped_oid = cached_open_id(clean_ph)
+        if mapped_oid and mapped_oid in oid_to_name:
+            return oid_to_name[mapped_oid]
+        if len(clean_ph) == 11:
+            cands = masked_to_names.get(f"{clean_ph[:3]}****{clean_ph[-4:]}") or []
+            if len(cands) == 1:
+                return cands[0]
+
+    if _MASKED_PHONE_RE.match(clean_name):
+        cands = masked_to_names.get(clean_name) or []
+        if len(cands) == 1:
+            return cands[0]
+
+    return ""

@@ -59,10 +59,17 @@ def test_dashboard_uses_clean_business_copy_without_dms_browser_controls(monkeyp
 
     contacts_html = client.get("/contacts").get_data(as_text=True)
     contacts_visible = contacts_html.split("<body", 1)[1].split("<script>", 1)[0]
-    for forbidden in ("▼", "▾", "→", "⚠️", "🚨", "🔴", "Playwright", "Chromium", "SQLite", "JSON", "vip-todo-settings-form", 'action="/contacts/todo-settings"'):
+    for forbidden in (
+        "▼", "▾", "→", "⚠️", "🚨", "🔴", "Playwright", "Chromium", "SQLite", "JSON",
+        "vip-todo-settings-form", 'action="/contacts/todo-settings"',
+        "<th>手机号</th>", "不选客户级别则接收全部级别", "适用客户级别、飞书通知", "onsubmit=\"return confirm",
+    ):
         assert forbidden not in contacts_visible
     assert "前往通知管理" in contacts_visible
     assert 'href="/notifications"' in contacts_visible
+    assert 'id="btn-vip-nat-add"' in contacts_visible
+    assert 'id="vip-nat-modal"' in contacts_visible
+    assert 'id="vip-nat-del-modal"' in contacts_visible
 
     base_html = (web_console.PLUGIN_ROOT / "templates" / "base.html").read_text(encoding="utf-8")
     assert ".vip-nav { display: flex; gap: var(--ant-space-1); flex: 0 1 auto; min-width: 0; }" in base_html
@@ -92,7 +99,7 @@ def test_vip_notifications_management_page_and_api(tmp_path, monkeypatch):
     visible = html.split("<body", 1)[1].split("<script>", 1)[0]
     assert "通知管理" in visible
     assert "VIP 客户保养招揽跟进提醒" in visible
-    assert "收件目录与执行节奏" in visible
+    assert "收件目录" in visible
     assert 'id="hc-extra-top-slot"' in html
     assert html.count('id="vip-contacts-linkage-card"') == 1
     assert "管理门店联系人与全国收件人" in visible
@@ -140,3 +147,91 @@ def test_vip_notifications_management_page_and_api(tmp_path, monkeypatch):
     save_json = save_r.get_json()
     assert save_json["ok"] is True
     assert isinstance(save_json.get("audit"), list) and len(save_json["audit"]) >= 1
+
+
+def test_vip_national_recipients_crud_and_heroclaw_recipient_names(tmp_path, monkeypatch):
+    """验证 VIP 全国收件人 CRUD（无手机号展示、按姓名目录直选/编辑/删除）及健康告警真实姓名透传。"""
+    import directory_sync
+    import health_watchdog as hw
+
+    monkeypatch.setattr(directory_sync, "NATIONAL_PATH", tmp_path / "national_recipients.json")
+    monkeypatch.setattr(
+        directory_sync,
+        "load_directory",
+        lambda: {
+            "stores": [
+                {
+                    "code": "D001",
+                    "name": "武汉光谷用户中心",
+                    "region": "华中区",
+                    "supervisor": {"name": "张督导", "phone": "13800000009", "open_id": "ou_sup_01"},
+                    "service_manager": {"name": "李经理", "phone": "13800000001", "open_id": "ou_mgr_01"},
+                    "service_managers": [{"name": "李经理", "phone": "13800000001", "open_id": "ou_mgr_01"}],
+                }
+            ]
+        },
+    )
+    monkeypatch.setattr(directory_sync, "resolve_phone_to_open_id", lambda ph: f"ou_ext_{ph[-4:]}")
+
+    client = web_console.app.test_client()
+
+    r0 = client.get("/api/contacts/national")
+    assert r0.status_code == 200
+    d0 = r0.get_json()
+    assert d0["ok"] is True
+    assert any(s["name"] == "张督导" and s["open_id"] == "ou_sup_01" for s in d0["staff_options"])
+    assert all("phone" not in s for s in d0["staff_options"])
+
+    # 从目录按姓名 + open_id 直选添加（S级）
+    r_add = client.post(
+        "/api/contacts/national",
+        json={"name": "张督导", "open_id": "ou_sup_01", "levels": ["S级"]},
+    )
+    assert r_add.status_code == 200
+    items1 = r_add.get_json()["items"]
+    assert len(items1) == 1
+    assert items1[0]["name"] == "张督导"
+    assert items1[0]["levels"] == ["S级"]
+    assert "phone" not in items1[0]
+
+    # 新增外部人员并编辑客户级别与姓名，确认页面不泄露手机号
+    assert client.post("/api/contacts/national", json={"name": "周总", "phone": "13900005678", "levels": ["S级", "A级"]}).status_code == 200
+    r_ed = client.post(
+        "/api/contacts/national",
+        json={"orig_name": "周总", "name": "周总（全国）", "levels": ["S级"]},
+    )
+    assert r_ed.status_code == 200
+    edited = next(x for x in r_ed.get_json()["items"] if x["name"] == "周总（全国）")
+    assert edited["levels"] == ["S级"]
+
+    contacts_html = client.get("/contacts").get_data(as_text=True)
+    assert "周总（全国）" in contacts_html
+    assert "13900005678" not in contacts_html
+
+    # 删除
+    r_del = client.post("/api/contacts/national/delete", json={"name": "周总（全国）"})
+    assert r_del.status_code == 200
+    assert [x["name"] for x in r_del.get_json()["items"]] == ["张督导"]
+
+    # 姓名反查（按 open_id、手机号、唯一脱敏号），严禁返回手机号
+    assert directory_sync.resolve_person_name(open_id="ou_mgr_01") == "李经理"
+    assert directory_sync.resolve_person_name(phone="13800000001") == "李经理"
+    assert directory_sync.resolve_person_name(phone="138****0001") == "李经理"
+    assert directory_sync.resolve_person_name(phone="13700009999") == ""
+
+    # 健康守护告警必传真实 recipient_name（非空/非通用占位）
+    sent_ctx = []
+    monkeypatch.setattr(hw, "STATE_PATH", tmp_path / "wd_state.json")
+    monkeypatch.setattr(hw, "NOTIFY_RULES_PATH", tmp_path / "no_wd_rules.json")
+    monkeypatch.setattr(hw, "resolve_alert_open_id", lambda: "ou_sup_01")
+    import feishu_client as _vfc
+
+    def _capture_text(oid, text):
+        sent_ctx.append((oid, dict(_vfc._ctx_meta()), text))
+        return {"message_id": "om_wd_1"}
+
+    monkeypatch.setattr(hw, "send_text_message", _capture_text)
+    hw.maybe_alert({"healthy": True, "fail_streak": 1, "last_alert_at": 0}, ok=False, detail="timeout", url="http://127.0.0.1:9002/api/vip/status", cooldown_sec=60)
+    assert len(sent_ctx) == 1
+    assert sent_ctx[0][1]["recipient_name"] == "张督导"
+    assert sent_ctx[0][1]["recipient_role"] == "admin"
