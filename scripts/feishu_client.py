@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import threading
@@ -38,11 +39,108 @@ except ImportError:  # pragma: no cover
     def _ctx_meta() -> dict:
         return dict(getattr(_heroclaw_ctx, "meta", {}) or {})
 
+try:
+    from mhero_auth.heroclaw import (
+        ensure_card_action_button as _shared_ensure_card_button,
+        ensure_text_action_link as _shared_ensure_text_link,
+        resolve_action_link as _shared_resolve_action_link,
+    )
+except ImportError:  # pragma: no cover
+    _shared_ensure_card_button = None  # type: ignore[assignment]
+    _shared_ensure_text_link = None  # type: ignore[assignment]
+    _shared_resolve_action_link = None  # type: ignore[assignment]
+
 from time_utils import beijing_strftime, ensure_beijing_tz  # noqa: E402
 
 ensure_beijing_tz()
 
 BASE_URL = "https://open.feishu.cn/open-apis"
+DEFAULT_PUBLIC_BASE_URL = "https://sso-after-sales.m-hero.com"
+DEFAULT_VIP_ACTION_LABEL = "进入 VIP 保养提醒"
+
+
+def vip_action_link(
+    event_type: str = "",
+    *,
+    action_url: str = "",
+    action_label: str = "",
+) -> tuple[str, str]:
+    """解析 VIP 保养提醒业务页面深链接与按钮文案（兼容 MHERO_PUBLIC_BASE_URL 与 VIP_PUBLIC_BASE_URL）。"""
+    eff_label = str(action_label or "").strip() or DEFAULT_VIP_ACTION_LABEL
+    explicit_url = str(action_url or "").strip()
+    if explicit_url:
+        if explicit_url.startswith(("http://", "https://")):
+            return explicit_url, eff_label
+        root = (
+            os.getenv("MHERO_PUBLIC_BASE_URL")
+            or os.getenv("PUBLIC_BASE_URL")
+            or DEFAULT_PUBLIC_BASE_URL
+        ).strip().rstrip("/") or DEFAULT_PUBLIC_BASE_URL
+        return f"{root}/{explicit_url.lstrip('/')}", eff_label
+
+    vip_override = (os.getenv("VIP_PUBLIC_BASE_URL") or "").strip()
+    if vip_override:
+        return vip_override, eff_label
+
+    root_override = (
+        os.getenv("MHERO_PUBLIC_BASE_URL")
+        or os.getenv("PUBLIC_BASE_URL")
+        or DEFAULT_PUBLIC_BASE_URL
+    ).strip().rstrip("/") or DEFAULT_PUBLIC_BASE_URL
+    if root_override.endswith("/vip"):
+        root_override = root_override[: -len("/vip")]
+    if _shared_resolve_action_link is not None:
+        return _shared_resolve_action_link(
+            "vip",
+            str(event_type or "").strip(),
+            action_label=eff_label,
+            base_url=root_override,
+        )
+    return f"{root_override}/vip/", eff_label
+
+
+def ensure_text_action_link(text: str, action_url: str, action_label: str = DEFAULT_VIP_ACTION_LABEL) -> str:
+    if _shared_ensure_text_link is not None:
+        return _shared_ensure_text_link(text, action_url, action_label)
+    raw = str(text or "")
+    url = str(action_url or "").strip()
+    if not url or url in raw:
+        return raw
+    label = str(action_label or "").strip() or DEFAULT_VIP_ACTION_LABEL
+    base = raw.rstrip()
+    return f"{base}\n{label}：{url}" if base else f"{label}：{url}"
+
+
+def ensure_card_action_button(card: dict, action_url: str, action_label: str = DEFAULT_VIP_ACTION_LABEL) -> dict:
+    if _shared_ensure_card_button is not None:
+        return _shared_ensure_card_button(card, action_url, action_label)
+    out = copy.deepcopy(card) if isinstance(card, dict) else {}
+    url = str(action_url or "").strip()
+    label = str(action_label or "").strip() or DEFAULT_VIP_ACTION_LABEL
+    if not url:
+        return out
+    elems = out.get("elements")
+    if not isinstance(elems, list):
+        elems = []
+        out["elements"] = elems
+    if any(isinstance(el, dict) and el.get("tag") in ("action", "button") for el in elems):
+        return out
+    btn = {
+        "tag": "action",
+        "actions": [
+            {
+                "tag": "button",
+                "type": "primary",
+                "text": {"tag": "plain_text", "content": label},
+                "url": url,
+            }
+        ],
+    }
+    if elems and isinstance(elems[-1], dict) and elems[-1].get("tag") == "note":
+        elems.insert(len(elems) - 1, btn)
+    else:
+        elems.append(btn)
+    return out
 
 _token_cache: dict = {"token": None, "expires_at": 0}
 _recipients_cache_path = Path(__file__).resolve().parent.parent / "config" / "recipients.json"
@@ -180,15 +278,32 @@ def _resolved_recipient_name(open_id: str, meta: dict) -> str:
     return raw
 
 
-def send_card_message(open_id: str, card: dict) -> dict | None:
+def send_card_message(
+    open_id: str,
+    card: dict,
+    *,
+    action_url: str = "",
+    action_label: str = "",
+    event_type: str = "",
+) -> dict | None:
+    meta = _ctx_meta()
+    eff_event = str(event_type or meta.get("event_type") or "").strip()
+    eff_url, eff_label = vip_action_link(
+        eff_event,
+        action_url=str(action_url or meta.get("action_url") or ""),
+        action_label=str(action_label or meta.get("action_label") or ""),
+    )
+    eff_card = ensure_card_action_button(card, eff_url, eff_label)
     if HeroClawClient is not None and is_heroclaw_enabled():
-        meta = _ctx_meta()
         try:
             res = HeroClawClient("vip").send_card(
                 open_id,
-                card,
+                eff_card,
                 scene=str(meta.get("scene") or "VIP 客户保养招揽跟进提醒"),
                 rule_id=str(meta.get("rule_id") or "vip_maintenance_due"),
+                event_type=eff_event,
+                action_url=eff_url,
+                action_label=eff_label,
                 recipient_name=_resolved_recipient_name(open_id, meta),
                 recipient_role=str(meta.get("recipient_role") or ""),
                 region=str(meta.get("region") or ""),
@@ -200,26 +315,47 @@ def send_card_message(open_id: str, card: dict) -> dict | None:
         except Exception as exc:  # noqa: BLE001
             print(f"[ERROR] HeroClaw 发送 VIP 卡片失败: {exc}")
             return None
-    return _send_message(open_id, msg_type="interactive", content=json.dumps(card))
+    return _send_message(open_id, msg_type="interactive", content=json.dumps(eff_card))
 
 
-def send_text_message(open_id: str, text: str) -> dict | None:
+def send_text_message(
+    open_id: str,
+    text: str,
+    *,
+    action_url: str = "",
+    action_label: str = "",
+    event_type: str = "",
+) -> dict | None:
+    meta = _ctx_meta()
+    eff_event = str(event_type or meta.get("event_type") or "").strip()
+    eff_url, eff_label = vip_action_link(
+        eff_event,
+        action_url=str(action_url or meta.get("action_url") or ""),
+        action_label=str(action_label or meta.get("action_label") or ""),
+    )
+    eff_text = ensure_text_action_link(text, eff_url, eff_label)
     if HeroClawClient is not None and is_heroclaw_enabled():
-        meta = _ctx_meta()
         try:
             res = HeroClawClient("vip").send_text(
                 open_id,
-                text,
+                eff_text,
                 scene=str(meta.get("scene") or "VIP 服务运行状态提醒"),
                 rule_id=str(meta.get("rule_id") or "vip_service_health"),
+                event_type=eff_event,
+                action_url=eff_url,
+                action_label=eff_label,
                 recipient_name=_resolved_recipient_name(open_id, meta),
                 recipient_role=str(meta.get("recipient_role") or "admin"),
+                region=str(meta.get("region") or ""),
+                store_code=str(meta.get("store_code") or ""),
+                store_name=str(meta.get("store_name") or ""),
+                biz_key=str(meta.get("biz_key") or ""),
             )
             return (res.get("notify_result") or {"message_id": res.get("message_id", "om_heroclaw")}) if res.get("notify_ok") else None
         except Exception as exc:  # noqa: BLE001
             print(f"[ERROR] HeroClaw 发送文本失败: {exc}")
             return None
-    return _send_message(open_id, msg_type="text", content=json.dumps({"text": text}))
+    return _send_message(open_id, msg_type="text", content=json.dumps({"text": eff_text}))
 
 
 def patch_card_message(message_id: str, card: dict) -> dict | None:
@@ -301,8 +437,15 @@ def build_vip_alert_card(
     tracking_record_id: str = "",
     confirmed: bool = False,
     confirmed_at: str = "",
+    action_url: str = "",
+    action_label: str = "",
 ) -> dict:
-    """构建 VIP 保养提醒卡片。督导角色带「已提醒门店」按钮。"""
+    """构建 VIP 保养提醒卡片。督导角色带「已提醒门店」按钮，所有角色均附带进入 VIP 保养提醒直达按钮。"""
+    eff_url, eff_label = vip_action_link(
+        "vip_task_matched",
+        action_url=action_url,
+        action_label=action_label,
+    )
     lines = _card_body_lines(payload)
     elements: list[dict] = [
         {"tag": "div", "text": {"tag": "lark_md", "content": lines}},
@@ -318,6 +461,19 @@ def build_vip_alert_card(
                     "tag": "lark_md",
                     "content": f"**跟踪状态**：已提醒门店（确认于 {stamp}）",
                 },
+            }
+        )
+        elements.append(
+            {
+                "tag": "action",
+                "actions": [
+                    {
+                        "tag": "button",
+                        "text": {"tag": "plain_text", "content": eff_label},
+                        "type": "primary",
+                        "url": eff_url,
+                    }
+                ],
             }
         )
         elements.append(
@@ -373,7 +529,13 @@ def build_vip_alert_card(
                                 },
                             }
                         ],
-                    }
+                    },
+                    {
+                        "tag": "button",
+                        "text": {"tag": "plain_text", "content": eff_label},
+                        "type": "default",
+                        "url": eff_url,
+                    },
                 ],
             }
         )
@@ -389,6 +551,19 @@ def build_vip_alert_card(
             }
         )
     else:
+        elements.append(
+            {
+                "tag": "action",
+                "actions": [
+                    {
+                        "tag": "button",
+                        "text": {"tag": "plain_text", "content": eff_label},
+                        "type": "primary",
+                        "url": eff_url,
+                    }
+                ],
+            }
+        )
         elements.append(
             {
                 "tag": "note",

@@ -21,7 +21,14 @@ from dotenv import load_dotenv
 load_dotenv(PLUGIN_ROOT / ".env")
 
 from directory_sync import resolve_person_name  # noqa: E402
-from feishu_client import heroclaw_context, resolve_phone_to_open_id, send_card_message, send_text_message  # noqa: E402
+from feishu_client import (  # noqa: E402
+    ensure_text_action_link,
+    heroclaw_context,
+    resolve_phone_to_open_id,
+    send_card_message,
+    send_text_message,
+    vip_action_link,
+)
 from time_utils import beijing_strftime, ensure_beijing_tz  # noqa: E402
 
 ensure_beijing_tz()
@@ -121,6 +128,8 @@ def maybe_alert(state: dict, *, ok: bool, detail: str, url: str, cooldown_sec: i
         except (TypeError, ValueError):
             pass
 
+    action_url, action_label = vip_action_link("service_health_alert")
+
     if ok:
         if not state.get("healthy", True):
             # 恢复通知
@@ -130,12 +139,19 @@ def maybe_alert(state: dict, *, ok: bool, detail: str, url: str, cooldown_sec: i
                     system_id="vip",
                     rule_id=(rule_dict or {}).get("id", "vip_service_health"),
                     scene="服务状态恢复通知",
+                    event_type="service_health_alert",
+                    action_url=action_url,
+                    action_label=action_label,
                     recipient_name=admin_name,
                     recipient_role="admin",
                 ):
                     send_text_message(
                         oid,
-                        f"【VIP 保养提醒】服务已恢复\n恢复时间：{beijing_strftime('%Y-%m-%d %H:%M:%S')}",
+                        ensure_text_action_link(
+                            f"【VIP 保养提醒】服务已恢复\n恢复时间：{beijing_strftime('%Y-%m-%d %H:%M:%S')}",
+                            action_url,
+                            action_label,
+                        ),
                     )
             print(f"[{beijing_strftime('%Y-%m-%d %H:%M:%S')}] recovered, notified")
         state["healthy"] = True
@@ -163,8 +179,26 @@ def maybe_alert(state: dict, *, ok: bool, detail: str, url: str, cooldown_sec: i
                     context={"异常说明": f"{detail}（连续失败 {state['fail_streak']} 次）"},
                     recipients=recips,
                     fallback_send_notify=lambda tgt, _t, body, card: (
-                        send_card_message(tgt["open_id"], card) if card else send_text_message(tgt["open_id"], body)
+                        send_card_message(
+                            tgt["open_id"],
+                            card,
+                            action_url=action_url,
+                            action_label=action_label,
+                            event_type="service_health_alert",
+                        )
+                        if card
+                        else send_text_message(
+                            tgt["open_id"],
+                            body,
+                            action_url=action_url,
+                            action_label=action_label,
+                            event_type="service_health_alert",
+                        )
                     ),
+                    origin_url=action_url,
+                    action_url=action_url,
+                    action_label=action_label,
+                    event_type="service_health_alert",
                     biz_key=f"vip-watchdog:{beijing_strftime('%Y-%m-%d-%H')}",
                 )
                 if res.get("targets", 0) > 0:
@@ -181,15 +215,22 @@ def maybe_alert(state: dict, *, ok: bool, detail: str, url: str, cooldown_sec: i
                 system_id="vip",
                 rule_id="vip_service_health",
                 scene="VIP 服务运行状态提醒",
+                event_type="service_health_alert",
+                action_url=action_url,
+                action_label=action_label,
                 recipient_name=admin_name,
                 recipient_role="admin",
             ):
                 send_text_message(
                     oid,
-                    "【VIP 保养提醒】服务运行异常\n"
-                    f"检测时间：{beijing_strftime('%Y-%m-%d %H:%M:%S')}\n"
-                    f"异常原因：{detail}\n"
-                    f"连续失败：{state['fail_streak']} 次，请及时核查。",
+                    ensure_text_action_link(
+                        "【VIP 保养提醒】服务运行异常\n"
+                        f"检测时间：{beijing_strftime('%Y-%m-%d %H:%M:%S')}\n"
+                        f"异常原因：{detail}\n"
+                        f"连续失败：{state['fail_streak']} 次，请及时核查。",
+                        action_url,
+                        action_label,
+                    ),
                 )
             state["last_alert_at"] = now
             print(f"[{beijing_strftime('%Y-%m-%d %H:%M:%S')}] ALERT sent: {detail}")

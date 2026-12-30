@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -26,10 +27,12 @@ from directory_sync import (  # noqa: E402
 )
 from feishu_client import (  # noqa: E402
     build_vip_alert_card,
+    ensure_text_action_link,
     heroclaw_context,
     resolve_phone_to_open_id,
     send_card_message,
     send_text_message,
+    vip_action_link,
 )
 from import_excel import import_maintenance_reminder_xlsx  # noqa: E402
 from time_utils import beijing_strftime, ensure_beijing_tz  # noqa: E402
@@ -258,11 +261,26 @@ def _build_todo_client(*, dry_run: bool = False) -> Any:
 
 
 def _todo_origin_url() -> str:
-    return (
-        os.getenv("VIP_PUBLIC_BASE_URL")
-        or os.getenv("PUBLIC_BASE_URL")
-        or ""
-    ).strip()
+    return vip_action_link("vip_task_matched")[0]
+
+
+def _todo_extra_link_kwargs(fn: Any, *, action_url: str, action_label: str, event_type: str) -> dict[str, Any]:
+    extra: dict[str, Any] = {}
+    try:
+        params = inspect.signature(fn).parameters
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    except (TypeError, ValueError):
+        params = {}
+        has_varkw = False
+    if has_varkw or "origin_title" in params:
+        extra["origin_title"] = action_label
+    if has_varkw or "action_url" in params:
+        extra["action_url"] = action_url
+    if has_varkw or "action_label" in params:
+        extra["action_label"] = action_label
+    if has_varkw or "event_type" in params:
+        extra["event_type"] = event_type
+    return extra
 
 
 def _resolve_todo_due_at(item: dict[str, Any]) -> str:
@@ -369,17 +387,25 @@ def _upsert_vip_todo(
     code = str(item.get("task_code") or "").strip()
     payload = build_vip_todo_payload(item, role=role)
     dedup_key = f"test:{code}:{open_id}" if test_mode else f"{code}:{open_id}"
+    action_url, action_label = vip_action_link("vip_task_matched")
+    desc_with_link = ensure_text_action_link(payload["description"], action_url, action_label)
     try:
         res = todo_client.upsert_todo(
             existing_task_guid,
             summary=payload["summary"],
             assignee_open_ids=[open_id],
-            description=payload["description"],
+            description=desc_with_link,
             due_at=payload["due_at"],
             origin_name="VIP 保养提醒",
-            origin_url=_todo_origin_url(),
+            origin_url=action_url,
             system="m-hero-vip-custom-alert",
             dedup_key=dedup_key,
+            **_todo_extra_link_kwargs(
+                todo_client.upsert_todo,
+                action_url=action_url,
+                action_label=action_label,
+                event_type="vip_task_matched",
+            ),
         )
         if res and not res.ok and res.action not in ("disabled", "skipped", "dry_run"):
             print(
@@ -594,7 +620,8 @@ def _render_vip_rule_message(
     tracking_record_id: str = "",
     dry_run: bool = False,
 ) -> tuple[dict[str, Any], bool, str]:
-    """根据通知管理规则渲染 VIP 卡片或纯文本内容。"""
+    """根据通知管理规则渲染 VIP 卡片或纯文本内容（均附带直达页面按钮/链接）。"""
+    action_url, action_label = vip_action_link("vip_task_matched")
     card = build_vip_alert_card(
         item,
         role=role,
@@ -605,6 +632,8 @@ def _render_vip_rule_message(
         )
         if is_supervisor_role(role)
         else "",
+        action_url=action_url,
+        action_label=action_label,
     )
     use_text_msg = False
     text_msg = ""
@@ -613,7 +642,8 @@ def _render_vip_rule_message(
         c_body = render_template_text(vip_rule.get("body_template", ""), item, system_id="vip")
         if vip_rule.get("msg_format") == "text":
             use_text_msg = True
-            text_msg = f"{c_title}\n{c_body}".strip() if c_title else c_body
+            raw_text = f"{c_title}\n{c_body}".strip() if c_title else c_body
+            text_msg = ensure_text_action_link(raw_text, action_url, action_label)
         else:
             if c_title:
                 card["header"]["title"]["content"] = c_title
@@ -741,6 +771,7 @@ def notify_matches(
             }
         ]
 
+    vip_action_url, vip_action_label = vip_action_link("vip_task_matched")
     for raw_item in matches:
         item = apply_store_groups_to_task(raw_item)
         code = item["task_code"]
@@ -934,6 +965,9 @@ def notify_matches(
                 system_id="vip",
                 scene=(vip_rule["name"] if vip_rule else "VIP 客户保养招揽跟进提醒"),
                 rule_id=(vip_rule["id"] if vip_rule else "vip_maintenance_due"),
+                event_type="vip_task_matched",
+                action_url=vip_action_url,
+                action_label=vip_action_label,
                 recipient_name=rname,
                 recipient_role=role,
                 region=str(item.get("region") or ""),
@@ -1072,6 +1106,9 @@ def notify_matches(
                     system_id="vip",
                     scene=(vip_rule["name"] if vip_rule else "VIP 客户保养招揽跟进提醒"),
                     rule_id=(vip_rule["id"] if vip_rule else "vip_maintenance_due"),
+                    event_type="vip_task_matched",
+                    action_url=vip_action_url,
+                    action_label=vip_action_label,
                     recipient_name=rname,
                     recipient_role=rec_role,
                     region=str(item.get("region") or ""),
@@ -1181,6 +1218,9 @@ def notify_matches(
                             system_id="vip",
                             scene=(vip_rule["name"] if vip_rule else "VIP 客户保养招揽跟进提醒"),
                             rule_id=(vip_rule["id"] if vip_rule else "vip_maintenance_due"),
+                            event_type="vip_task_matched",
+                            action_url=vip_action_url,
+                            action_label=vip_action_label,
                             recipient_name=mgr_name,
                             recipient_role="store",
                             region=str(item.get("region") or ""),
@@ -1231,6 +1271,9 @@ def notify_matches(
                     system_id="vip",
                     scene=(vip_rule["name"] if vip_rule else "VIP 客户保养招揽跟进提醒"),
                     rule_id=(vip_rule["id"] if vip_rule else "vip_maintenance_due"),
+                    event_type="vip_task_matched",
+                    action_url=vip_action_url,
+                    action_label=vip_action_label,
                     recipient_name=mgr_name,
                     recipient_role="store",
                     region=str(item.get("region") or ""),
