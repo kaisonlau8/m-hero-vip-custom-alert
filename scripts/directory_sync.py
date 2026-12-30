@@ -219,13 +219,73 @@ def _file_sig(raw_path: str) -> tuple[str, int, int] | None:
         return None
 
 
+def _get_store_groups_client():
+    try:
+        from mhero_auth import store_groups as _sg
+
+        return _sg
+    except ImportError:
+        return None
+
+
+def resolve_store_via_groups(store_code: str = "", store_name: str = "") -> dict | None:
+    """实时查询 mhero_auth.store_groups（门店关联）解析标准门店编码、标准门店名称与售后区域。"""
+    sg = _get_store_groups_client()
+    if sg is None or not sg.is_available():
+        return None
+    code = _field_text(store_code)
+    name = _field_text(store_name)
+    res = None
+    if code:
+        res = sg.resolve_store(code)
+    if (res is None or res.get("status") != "mapped") and name:
+        name_res = sg.resolve_store(name)
+        if name_res is not None and (name_res.get("status") == "mapped" or res is None):
+            res = name_res
+    return res
+
+
+def apply_store_groups_to_task(task: dict) -> dict:
+    """按最新「门店关联」快照实时规范化保养任务/VIP 匹配项的门店编码、门店名称与售后区域。"""
+    out = dict(task)
+    resolved = resolve_store_via_groups(out.get("store_code", ""), out.get("store_name", ""))
+    if resolved is None:
+        return out
+    status = str(resolved.get("status") or "").strip()
+    if status == "mapped":
+        canon_code = _field_text(resolved.get("code"))
+        canon_name = _field_text(resolved.get("name"))
+        canon_region = normalize_region(_field_text(resolved.get("region")))
+        if canon_code:
+            if _field_text(out.get("store_code")) != canon_code:
+                out.setdefault("_raw_store_code", _field_text(out.get("store_code")))
+            out["store_code"] = canon_code
+        if canon_name:
+            if _field_text(out.get("store_name")) != canon_name:
+                out.setdefault("_raw_store_name", _field_text(out.get("store_name")))
+            out["store_name"] = canon_name
+        if canon_region:
+            if _field_text(out.get("region")) != canon_region:
+                out.setdefault("_raw_region", _field_text(out.get("region")))
+            out["region"] = canon_region
+        out["_store_group_status"] = "mapped"
+    elif status in ("non_store", "pending"):
+        out["_store_group_status"] = status
+    return out
+
+
 def _load_live_contacts_directory() -> dict | None:
-    """当 MHERO_CONTACTS_EXPORT_PATH 存在时，按 mtime 实时热读猛士联络人共享目录与门店分群。"""
+    """当 MHERO_CONTACTS_EXPORT_PATH 存在时，按 mtime 实时热读猛士联络人共享目录与门店关联。"""
     _, _, export_file = _contacts_config()
     c_sig = _file_sig(export_file)
     if c_sig is None:
         return None
-    g_sig = _file_sig(os.getenv("MHERO_GROUPS_EXPORT_PATH", "").strip())
+    sg = _get_store_groups_client()
+    g_sig = (
+        sg.snapshot_signature()
+        if (sg is not None and sg.is_available())
+        else _file_sig(os.getenv("MHERO_GROUPS_EXPORT_PATH", "").strip())
+    )
     sig = (c_sig, g_sig)
     if _LIVE_DIR_CACHE.get("sig") == sig and isinstance(_LIVE_DIR_CACHE.get("data"), dict):
         return dict(_LIVE_DIR_CACHE["data"])
@@ -281,6 +341,34 @@ def load_directory() -> dict:
             if mapped not in deduped:
                 deduped.append(mapped)
         data["regions"] = deduped
+    sg = _get_store_groups_client()
+    if sg is not None and sg.is_available():
+        try:
+            snap = sg.load_snapshot()
+            if isinstance(snap, dict):
+                if isinstance(snap.get("store_mappings"), dict):
+                    data["store_mappings"] = snap["store_mappings"]
+                if isinstance(snap.get("segments"), list):
+                    data["segments"] = snap["segments"]
+                groups_by_code = {
+                    str(s.get("code") or "").strip(): s
+                    for s in (snap.get("stores") or [])
+                    if isinstance(s, dict) and str(s.get("code") or "").strip()
+                }
+                if groups_by_code and isinstance(data.get("stores"), list):
+                    merged_stores = []
+                    for s in data["stores"]:
+                        if isinstance(s, dict) and str(s.get("code") or "").strip() in groups_by_code:
+                            gm = groups_by_code[str(s["code"]).strip()]
+                            s = {
+                                **s,
+                                "aliases": list(gm.get("aliases") or s.get("aliases") or []),
+                                "segments": list(gm.get("segments") or s.get("segments") or []),
+                            }
+                        merged_stores.append(s)
+                    data["stores"] = merged_stores
+        except Exception:  # noqa: BLE001
+            pass
     return data
 
 
@@ -354,7 +442,15 @@ def _fetch_contacts_payload() -> dict[str, Any]:
 
 
 def _load_groups_snapshot() -> dict[str, Any]:
-    """可选读取「门店与用户分群（m-hero-groups）」快照，用于补充门店分群与旧店别名映射。"""
+    """实时读取「门店与用户分群（m-hero-groups）」快照（优先 mhero_auth.store_groups 零延迟热读）。"""
+    sg = _get_store_groups_client()
+    if sg is not None and sg.is_available():
+        try:
+            snap = sg.load_snapshot()
+            if isinstance(snap, dict) and isinstance(snap.get("stores"), list):
+                return snap
+        except Exception:  # noqa: BLE001
+            pass
     export_file = os.getenv("MHERO_GROUPS_EXPORT_PATH", "").strip()
     if export_file:
         path = Path(export_file).expanduser()

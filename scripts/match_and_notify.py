@@ -17,10 +17,12 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 from bitable_sync import load_recipients_list, load_vip_cache  # noqa: E402
 from directory_sync import (  # noqa: E402
+    apply_store_groups_to_task,
     load_directory,
     load_national_recipients,
     national_level_matches,
     resolve_person_name,
+    resolve_store_via_groups,
 )
 from feishu_client import (  # noqa: E402
     build_vip_alert_card,
@@ -204,6 +206,17 @@ def _lookup_store_managers(
     by_code: dict[str, list[dict[str, str]]],
     by_name: dict[str, list[dict[str, str]]],
 ) -> list[dict[str, str]]:
+    resolved = resolve_store_via_groups(item.get("store_code", ""), item.get("store_name", ""))
+    if resolved is not None:
+        if resolved.get("status") == "non_store":
+            return []
+        if resolved.get("status") == "mapped":
+            rc = _norm_store_code(resolved.get("code"))
+            if rc and rc in by_code:
+                return by_code[rc]
+            rn = _norm_store_name(resolved.get("name"))
+            if rn and rn in by_name:
+                return by_name[rn]
     code_k = _norm_store_code(item.get("store_code"))
     if code_k and code_k in by_code:
         return by_code[code_k]
@@ -502,9 +515,10 @@ def match_vip_tasks(tasks: list[dict], vip_cache: dict[str, dict]) -> list[dict]
         vip = vip_cache.get(task["vin"])
         if not vip:
             continue
+        norm_task = apply_store_groups_to_task(task)
         matched.append(
             {
-                **task,
+                **norm_task,
                 "name": vip.get("name", ""),
                 "customer_category": vip.get("customer_category", ""),
                 "vip_level": vip.get("vip_level", ""),
@@ -727,9 +741,25 @@ def notify_matches(
             }
         ]
 
-    for item in matches:
+    for raw_item in matches:
+        item = apply_store_groups_to_task(raw_item)
         code = item["task_code"]
         already_sent = code in already
+
+        if not test_targets and item.get("_store_group_status") == "non_store":
+            result["skipped_no_recipient"] += 1
+            result["details"].append(
+                {
+                    "task_code": code,
+                    "vin": item["vin"],
+                    "name": item.get("name"),
+                    "region": item.get("region"),
+                    "vip_level": item.get("vip_level"),
+                    "status": "skipped_non_store",
+                    "recipients": [],
+                }
+            )
+            continue
 
         if vip_rule is not None and not test_targets:
             if not vip_scope_matches(vip_scope, item.get("vip_level")):
