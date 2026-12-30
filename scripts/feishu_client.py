@@ -50,6 +50,7 @@ except ImportError:  # pragma: no cover
     _shared_ensure_text_link = None  # type: ignore[assignment]
     _shared_resolve_action_link = None  # type: ignore[assignment]
 
+from privacy_utils import mask_phone, mask_sensitive_text  # noqa: E402
 from time_utils import beijing_strftime, ensure_beijing_tz  # noqa: E402
 
 ensure_beijing_tz()
@@ -237,7 +238,7 @@ def resolve_phone_to_open_id(phone: str) -> str | None:
                 _save_recipients_cache()
                 return oid
         except Exception as exc:  # noqa: BLE001
-            print(f"[WARN] HeroClaw 解析手机号 {phone} 异常，回退直连: {exc}")
+            print(f"[WARN] HeroClaw 解析手机号 {mask_phone(phone)} 异常，回退直连: {mask_sensitive_text(exc)}")
 
     resp = requests.post(
         f"{BASE_URL}/contact/v3/users/batch_get_id?user_id_type=open_id",
@@ -248,12 +249,12 @@ def resolve_phone_to_open_id(phone: str) -> str | None:
     resp.raise_for_status()
     data = resp.json()
     if data.get("code") != 0:
-        print(f"[WARN] 解析手机号 {phone} 失败: {data.get('msg')}")
+        print(f"[WARN] 解析手机号 {mask_phone(phone)} 失败: {mask_sensitive_text(data.get('msg'))}")
         return None
 
     user_list = data.get("data", {}).get("user_list", [])
     if not user_list:
-        print(f"[WARN] 手机号 {phone} 未找到飞书用户")
+        print(f"[WARN] 手机号 {mask_phone(phone)} 未找到飞书用户")
         return None
 
     open_id = user_list[0].get("user_id") or user_list[0].get("open_id")
@@ -333,7 +334,7 @@ def send_text_message(
         action_url=str(action_url or meta.get("action_url") or ""),
         action_label=str(action_label or meta.get("action_label") or ""),
     )
-    eff_text = ensure_text_action_link(text, eff_url, eff_label)
+    eff_text = ensure_text_action_link(mask_sensitive_text(text), eff_url, eff_label)
     if HeroClawClient is not None and is_heroclaw_enabled():
         try:
             res = HeroClawClient("vip").send_text(
@@ -427,7 +428,11 @@ def _card_body_lines(payload: dict) -> str:
         ("创建日期", payload.get("created_at", "")),
         ("任务编码", payload.get("task_code", "")),
     ]
-    return "\n".join(f"**{k}**：{v}" for k, v in fields if v not in (None, ""))
+    return "\n".join(
+        f"**{k}**：{mask_sensitive_text(v)}"
+        for k, v in fields
+        if v not in (None, "")
+    )
 
 
 def build_vip_alert_card(

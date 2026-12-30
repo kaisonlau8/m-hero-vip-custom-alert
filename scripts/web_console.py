@@ -40,6 +40,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from dms_client import fetch_maintenance_reminders, get_hub_status  # noqa: E402
+from privacy_utils import mask_sensitive_obj, mask_sensitive_text  # noqa: E402
 from time_utils import beijing_now, beijing_strftime, ensure_beijing_tz  # noqa: E402
 
 ensure_beijing_tz()
@@ -287,8 +288,8 @@ def _load_vip_reminder_rows(*, host_header: str = "", limit: int = 100) -> dict[
             owner_url = str(vinfo.get("owner_url") or "").strip() or _owner_profile_url(
                 owner_id, host_header=host_header
             )
-        owner_name = archive_name or row["name"]
-        store_name = row["store_name"] or str(vinfo.get("store_name") or "").strip()
+        owner_name = mask_sensitive_text(archive_name or row["name"])
+        store_name = mask_sensitive_text(row["store_name"] or str(vinfo.get("store_name") or "").strip())
         items.append(
             {
                 "task_code": row["task_code"],
@@ -299,11 +300,11 @@ def _load_vip_reminder_rows(*, host_header: str = "", limit: int = 100) -> dict[
                 "owner_url": owner_url,
                 "status": row["status"],
                 "status_label": row["status_label"],
-                "vip_level": row["vip_level"],
+                "vip_level": mask_sensitive_text(row["vip_level"]),
                 "store_name": store_name,
-                "region": row["region"],
-                "series": row["series"] or str(vinfo.get("series") or "").strip(),
-                "task_type": row["task_type"],
+                "region": mask_sensitive_text(row["region"]),
+                "series": mask_sensitive_text(row["series"] or str(vinfo.get("series") or "").strip()),
+                "task_type": mask_sensitive_text(row["task_type"]),
                 "due_at": row["due_at"],
                 "sent_at": row["sent_at"],
                 "time_display": row["sent_at"] or row["due_at"] or "—",
@@ -396,7 +397,7 @@ def contacts_page():
         todo_settings=load_todo_settings(),
         can_edit_todo_settings=_can_edit_todo_settings(),
         sync_ok=request.args.get("sync_ok") == "1",
-        sync_message=request.args.get("sync_msg", ""),
+        sync_message=mask_sensitive_text(request.args.get("sync_msg", "")),
     )
 
 
@@ -746,7 +747,7 @@ _task_state: dict[str, Any] = {
 def _sanitize_ui_error(raw: Any) -> str | None:
     if not raw:
         return None
-    text = str(raw)
+    text = mask_sensitive_text(str(raw))
     for src, dst in (
         ("Playwright", "浏览器"),
         ("playwright", "浏览器"),
@@ -809,8 +810,14 @@ def _vip_status_payload() -> dict[str, Any]:
         "task_running": _task_state["running"],
         "scheduler_running": _task_state["scheduler_running"],
         "last_error": _sanitize_ui_error(_task_state["last_error"]),
-        "last_result": _task_state["last_result"],
-        "sync_state": sync_state,
+        "last_result": mask_sensitive_obj(
+            _task_state["last_result"],
+            skip_keys=("url", "href", "vehicle_url", "owner_url", "action_url"),
+        ),
+        "sync_state": mask_sensitive_obj(
+            sync_state,
+            skip_keys=("url", "href", "vip_cache", "recipients_list"),
+        ),
         "vip_count": vip_count,
         "sent_count": sent_count,
         "dms_hub": hub,
@@ -991,9 +998,9 @@ def _vip_notify_actor() -> str:
                 from directory_sync import resolve_person_name
 
                 resolved = resolve_person_name(phone=raw, name=raw)
-                return resolved or raw
+                return resolved or mask_sensitive_text(raw)
             except Exception:  # noqa: BLE001
-                return raw
+                return mask_sensitive_text(raw)
     return "管理员"
 
 

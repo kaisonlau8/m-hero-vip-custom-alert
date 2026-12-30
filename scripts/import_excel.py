@@ -7,6 +7,8 @@ from typing import Any
 
 import openpyxl
 
+from privacy_utils import mask_phone, mask_sensitive_text
+
 SHEET_NAME = "客户回访任务中心"
 REQUIRED_COLUMNS = ("VIN", "任务编码", "任务类型", "创建日期")
 
@@ -101,8 +103,10 @@ def import_maintenance_reminder_xlsx(xlsx_path: str | Path) -> list[dict]:
                 "关闭时间",
             ):
                 task[key] = _cell_datetime_str(raw)
+            elif col_name in ("用车人电话", "车主电话"):
+                task[key] = mask_phone(_cell_str(raw))
             else:
-                task[key] = _cell_str(raw)
+                task[key] = mask_sensitive_text(_cell_str(raw))
         tasks.append(task)
 
     wb.close()

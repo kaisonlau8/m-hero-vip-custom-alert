@@ -29,6 +29,7 @@ from feishu_client import (  # noqa: E402
     send_text_message,
     vip_action_link,
 )
+from privacy_utils import mask_sensitive_text  # noqa: E402
 from time_utils import beijing_strftime, ensure_beijing_tz  # noqa: E402
 
 ensure_beijing_tz()
@@ -159,9 +160,10 @@ def maybe_alert(state: dict, *, ok: bool, detail: str, url: str, cooldown_sec: i
         _save_state(state)
         return
 
+    safe_detail = mask_sensitive_text(detail)
     state["healthy"] = False
     state["fail_streak"] = int(state.get("fail_streak") or 0) + 1
-    state["last_error"] = detail
+    state["last_error"] = safe_detail
     state["last_fail_at"] = beijing_strftime("%Y-%m-%d %H:%M:%S")
 
     last_alert = float(state.get("last_alert_at") or 0)
@@ -176,7 +178,7 @@ def maybe_alert(state: dict, *, ok: bool, detail: str, url: str, cooldown_sec: i
                 res = dispatch_rule_to_recipients(
                     h_store,
                     rule_dict,
-                    context={"异常说明": f"{detail}（连续失败 {state['fail_streak']} 次）"},
+                    context={"异常说明": f"{safe_detail}（连续失败 {state['fail_streak']} 次）"},
                     recipients=recips,
                     fallback_send_notify=lambda tgt, _t, body, card: (
                         send_card_message(
@@ -203,7 +205,7 @@ def maybe_alert(state: dict, *, ok: bool, detail: str, url: str, cooldown_sec: i
                 )
                 if res.get("targets", 0) > 0:
                     state["last_alert_at"] = now
-                    print(f"[{beijing_strftime('%Y-%m-%d %H:%M:%S')}] ALERT sent: {detail}")
+                    print(f"[{beijing_strftime('%Y-%m-%d %H:%M:%S')}] ALERT sent: {safe_detail}")
                 else:
                     print(f"[{beijing_strftime('%Y-%m-%d %H:%M:%S')}] ALERT skipped: no targets")
                 _save_state(state)
@@ -226,20 +228,20 @@ def maybe_alert(state: dict, *, ok: bool, detail: str, url: str, cooldown_sec: i
                     ensure_text_action_link(
                         "【VIP 保养提醒】服务运行异常\n"
                         f"检测时间：{beijing_strftime('%Y-%m-%d %H:%M:%S')}\n"
-                        f"异常原因：{detail}\n"
+                        f"异常原因：{safe_detail}\n"
                         f"连续失败：{state['fail_streak']} 次，请及时核查。",
                         action_url,
                         action_label,
                     ),
                 )
             state["last_alert_at"] = now
-            print(f"[{beijing_strftime('%Y-%m-%d %H:%M:%S')}] ALERT sent: {detail}")
+            print(f"[{beijing_strftime('%Y-%m-%d %H:%M:%S')}] ALERT sent: {safe_detail}")
         else:
             print(f"[{beijing_strftime('%Y-%m-%d %H:%M:%S')}] ALERT skipped: no open_id")
     else:
         print(
             f"[{beijing_strftime('%Y-%m-%d %H:%M:%S')}] unhealthy "
-            f"streak={state['fail_streak']}: {detail}"
+            f"streak={state['fail_streak']}: {safe_detail}"
         )
     _save_state(state)
 

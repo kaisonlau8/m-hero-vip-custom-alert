@@ -16,6 +16,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 PLUGIN_ROOT = SCRIPT_DIR.parent
 load_dotenv(PLUGIN_ROOT / ".env")
 
+from privacy_utils import mask_phone, mask_sensitive_text  # noqa: E402
 from time_utils import beijing_now, beijing_strftime, ensure_beijing_tz  # noqa: E402
 
 ensure_beijing_tz()
@@ -202,28 +203,28 @@ def _task_business_fields(task: dict) -> dict[str, Any]:
     return {
         "任务编码": (task.get("task_code") or "").strip(),
         "VIN": (task.get("vin") or "").strip().upper(),
-        "客户姓名": task.get("name") or "",
-        "VIP级别": task.get("vip_level") or "",
-        "VIP属性": task.get("vip_attrs") or "",
-        "客户类别": task.get("customer_category") or "",
-        "车系": task.get("series") or "",
+        "客户姓名": mask_sensitive_text(task.get("name") or ""),
+        "VIP级别": mask_sensitive_text(task.get("vip_level") or ""),
+        "VIP属性": mask_sensitive_text(task.get("vip_attrs") or ""),
+        "客户类别": mask_sensitive_text(task.get("customer_category") or ""),
+        "车系": mask_sensitive_text(task.get("series") or ""),
         "门店编码": task.get("store_code") or "",
-        "门店名称": task.get("store_name") or "",
-        "区域": task.get("region") or "",
-        "任务类型": task.get("task_type") or "",
-        "任务状态": task.get("task_status") or "",
-        "售后车系": task.get("aftersales_series") or "",
-        "用车人名称": task.get("driver_name") or "",
-        "用车人电话": task.get("driver_phone") or "",
-        "车主名称": task.get("owner_name") or "",
-        "车主电话": task.get("owner_phone") or "",
+        "门店名称": mask_sensitive_text(task.get("store_name") or ""),
+        "区域": mask_sensitive_text(task.get("region") or ""),
+        "任务类型": mask_sensitive_text(task.get("task_type") or ""),
+        "任务状态": mask_sensitive_text(task.get("task_status") or ""),
+        "售后车系": mask_sensitive_text(task.get("aftersales_series") or ""),
+        "用车人名称": mask_sensitive_text(task.get("driver_name") or ""),
+        "用车人电话": mask_phone(task.get("driver_phone") or ""),
+        "车主名称": mask_sensitive_text(task.get("owner_name") or ""),
+        "车主电话": mask_phone(task.get("owner_phone") or ""),
         "下次预约时间": task.get("next_appointment_at") or "",
         "预约单号": task.get("appointment_no") or "",
         "任务创建日期": task.get("created_at") or "",
         "到期日期": task.get("due_at") or "",
         "首次回访日期": task.get("first_followup_at") or "",
-        "首次回访人": task.get("first_followup_by") or "",
-        "DMS有效状态": task.get("dms_valid_status") or "",
+        "首次回访人": mask_sensitive_text(task.get("first_followup_by") or ""),
+        "DMS有效状态": mask_sensitive_text(task.get("dms_valid_status") or ""),
         "关闭时间": task.get("closed_at") or "",
         "最近同步时间": beijing_strftime("%Y-%m-%d %H:%M:%S"),
     }

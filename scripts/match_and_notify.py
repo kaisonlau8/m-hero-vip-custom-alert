@@ -35,6 +35,7 @@ from feishu_client import (  # noqa: E402
     vip_action_link,
 )
 from import_excel import import_maintenance_reminder_xlsx  # noqa: E402
+from privacy_utils import mask_sensitive_text  # noqa: E402
 from time_utils import beijing_strftime, ensure_beijing_tz  # noqa: E402
 
 try:
@@ -366,8 +367,8 @@ def build_vip_todo_payload(item: dict[str, Any], *, role: str) -> dict[str, str]
                 summary = rendered_sum.strip()
 
     return {
-        "summary": summary,
-        "description": "\n".join(lines),
+        "summary": mask_sensitive_text(summary),
+        "description": mask_sensitive_text("\n".join(lines)),
         "due_at": _resolve_todo_due_at(item),
     }
 
@@ -638,8 +639,8 @@ def _render_vip_rule_message(
     use_text_msg = False
     text_msg = ""
     if vip_rule is not None and render_template_text is not None:
-        c_title = render_template_text(vip_rule.get("title_template", ""), item, system_id="vip")
-        c_body = render_template_text(vip_rule.get("body_template", ""), item, system_id="vip")
+        c_title = mask_sensitive_text(render_template_text(vip_rule.get("title_template", ""), item, system_id="vip"))
+        c_body = mask_sensitive_text(render_template_text(vip_rule.get("body_template", ""), item, system_id="vip"))
         if vip_rule.get("msg_format") == "text":
             use_text_msg = True
             raw_text = f"{c_title}\n{c_body}".strip() if c_title else c_body
