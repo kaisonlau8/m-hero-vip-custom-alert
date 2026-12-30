@@ -29,7 +29,9 @@
     <h1>门店联系人</h1>
   </div>
   <div class="ant-page-header-actions" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+    {% if nav_perms.show_notifications %}
     <a class="ant-btn ant-btn-sm" href="/notifications">前往通知管理</a>
+    {% endif %}
   </div>
 </header>
 
@@ -41,6 +43,7 @@
 </div>
 {% endif %}
 
+{% if nav_perms.can_write_global %}
 <div class="ant-card">
   <div class="ant-card-head">
     <h2 class="ant-card-head-title">从「猛士联络人」同步</h2>
@@ -54,6 +57,7 @@
   </form>
   </div>
 </div>
+{% endif %}
 
 <div class="ant-card ant-card-table">
   <div class="ant-card-head"><h2 class="ant-card-head-title">门店列表 <span class="ant-card-head-sub">{{ store_list | length }} 家</span></h2></div>

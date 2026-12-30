@@ -817,19 +817,23 @@ def test_web_todo_settings_routes_ui_persistence_and_rbac(monkeypatch):
             "todo_for_store": True,
         }
 
-    # 4) 开发角色非 admin -> 通知管理页只读且写接口全部 403
-    for role in ("supervisor", "readonly_admin", "user"):
+    # 4) 开发角色非 admin -> readonly_admin 通知管理页只读；supervisor/store/user 访问通知管理 403；所有写接口全部 403
+    monkeypatch.setenv("VIP_DEV_ROLE", "readonly_admin")
+    notif_ro = client.get("/notifications").get_data(as_text=True)
+    assert "只读浏览" in notif_ro
+    assert 'id="hc-btn-new"' not in notif_ro
+    for role in ("readonly_admin", "supervisor", "store", "user"):
         monkeypatch.setenv("VIP_DEV_ROLE", role)
-        notif_ro = client.get("/notifications").get_data(as_text=True)
-        assert "只读浏览" in notif_ro
-        assert 'id="hc-btn-new"' not in notif_ro
+        if role != "readonly_admin":
+            assert client.get("/notifications").status_code == 403
+            assert client.get("/api/todo-settings").status_code == 403
         assert client.post("/contacts/todo-settings", data={"todo_for_store": "1"}).status_code == 403
         r_api_403 = client.post("/api/todo-settings", json={"todo_for_store": False})
         assert r_api_403.status_code == 403
         assert r_api_403.get_json()["error"] == "forbidden"
         assert client.post("/api/notifications/rules", json={"id": "vip_maintenance_due", "name": "x"}).status_code == 403
 
-    # 5) 真实 mhero_auth 中间件开启（mode="on"）：仅 admin 可写，supervisor/readonly_admin/user 必 403
+    # 5) 真实 mhero_auth 中间件开启（mode="on"）：仅 admin 可写，readonly_admin 仅读通知页，supervisor/store/user 必 403
     monkeypatch.delenv("VIP_DEV_ROLE", raising=False)
     auth = wc.app.extensions["mhero_auth"]
     monkeypatch.setattr(auth.cfg, "mode", "on")
@@ -855,18 +859,21 @@ def test_web_todo_settings_routes_ui_persistence_and_rbac(monkeypatch):
             "iat": auth.cfg.clock(),
         })
 
-    for role in ("supervisor", "readonly_admin", "user"):
+    for role in ("supervisor", "readonly_admin", "store", "user"):
         client.set_cookie(auth.cfg.cookie_name, _cookie_for(f"u_{role}", role))
         assert client.post("/contacts/todo-settings", data={"todo_for_store": "1"}).status_code == 403
         assert client.post("/api/todo-settings", json={"todo_for_store": False}).status_code == 403
         assert client.post("/api/contacts/national", json={"name": "x", "open_id": "ou_1"}).status_code == 403
         assert client.post("/api/contacts/national/delete", json={"name": "x"}).status_code == 403
         assert client.post("/api/notifications/rules", json={"id": "vip_maintenance_due", "name": "x"}).status_code == 403
-        if role in ("supervisor", "readonly_admin"):
+        if role == "readonly_admin":
             r_ro = client.get("/notifications")
             assert r_ro.status_code == 200
             assert 'id="hc-btn-new"' not in r_ro.get_data(as_text=True)
             assert client.get("/api/todo-settings").status_code == 200
+        else:
+            assert client.get("/notifications").status_code == 403
+            assert client.get("/api/todo-settings").status_code == 403
 
     # admin 认证通过：/notifications 可编辑，POST /api/todo-settings 与 /api/notifications/rules 均成功且同步
     client.set_cookie(auth.cfg.cookie_name, _cookie_for("adm1", "admin", ga=True))

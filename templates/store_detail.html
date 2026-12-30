@@ -66,7 +66,9 @@
     </div>
   </div>
   <div class="ant-page-header-actions" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+    {% if nav_perms.show_contacts %}
     <a class="ant-btn ant-btn-sm" href="/contacts"><svg class="ai" aria-hidden="true"><use href="#i-arrow-left"/></svg>门店联系人</a>
+    {% endif %}
     <a class="ant-btn ant-btn-sm" href="/"><svg class="ai" aria-hidden="true"><use href="#i-dashboard"/></svg>返回仪表盘</a>
   </div>
 </header>

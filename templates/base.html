@@ -1,7 +1,11 @@
 {% macro vip_nav_links() -%}
-<a href="/" class="{{ 'cur' if request.path == '/' }}"><svg class="ai" aria-hidden="true"><use href="#i-dashboard"/></svg>仪表盘</a>
-<a href="/contacts" class="{{ 'cur' if request.path.startswith('/contacts') }}"><svg class="ai" aria-hidden="true"><use href="#i-team"/></svg>联系人</a>
-<a href="/notifications" class="{{ 'cur' if request.path.startswith('/notifications') }}"><svg class="ai" aria-hidden="true"><use href="#i-bell"/></svg>通知管理</a>
+<a href="/" class="{{ 'cur' if request.path == '/' }}" {% if request.path == '/' %}aria-current="page"{% endif %}><svg class="ai" aria-hidden="true"><use href="#i-dashboard"/></svg>仪表盘</a>
+{% if nav_perms.show_contacts %}
+<a href="/contacts" class="{{ 'cur' if request.path.startswith('/contacts') }}" {% if request.path.startswith('/contacts') %}aria-current="page"{% endif %}><svg class="ai" aria-hidden="true"><use href="#i-team"/></svg>联系人</a>
+{% endif %}
+{% if nav_perms.show_notifications %}
+<a href="/notifications" class="{{ 'cur' if request.path.startswith('/notifications') }}" {% if request.path.startswith('/notifications') %}aria-current="page"{% endif %}><svg class="ai" aria-hidden="true"><use href="#i-bell"/></svg>通知管理</a>
+{% endif %}
 {%- endmacro -%}
 <!DOCTYPE html>
 <html lang="zh-CN">
@@ -17,22 +21,8 @@
   <style>{{ ds_css()|safe }}</style>
   <style>{{ ds_feedback_css()|safe }}</style>
   <script>{{ ds_feedback()|safe }}</script>
-  {# VIP 站点专属微调（通用样式在 design-system/antd-lite.css） #}
+  {# VIP 站点专属微调（顶栏 1360px/24px/56px、.ds-nav 与 .container 均继承 ds/antd-lite.css） #}
   <style>
-    .ant-header .in { max-width: 1080px; }
-    .container { max-width: 960px; }
-    /* 水平导航（桌面）：裸 nav，<=860px 由 cards.js 自动插入汉堡并加 .has-burger，
-       antd-lite.css 4.6 把它收成统一右侧抽屉（遮罩/Esc/链接关闭都在 cards.js 里）。
-       断点、动画曲线、抽屉宽度与层级全部来自设计系统，页面不再自带一套。 */
-    .vip-nav { display: flex; gap: var(--ant-space-1); flex: 0 1 auto; min-width: 0; }
-    .vip-nav a {
-      display: inline-flex; align-items: center; gap: 4px; height: 36px; padding: 0 12px; flex: none; white-space: nowrap;
-      border-radius: var(--radius-2lg); color: var(--color-text-secondary); font: var(--type-body-medium);
-    }
-    @media (hover: hover) {
-      .vip-nav a:hover { background: var(--color-dropdown-item-hover-background); text-decoration: none; }
-    }
-    .vip-nav a.cur { color: var(--color-button-ghost-foreground); font-weight: 600; background: var(--color-pill-tab-blue-selected-background); }
     .stat .num, td { font-variant-numeric: tabular-nums; }
     .entity-link { color: var(--color-button-ghost-foreground, #1677ff); text-decoration: none; font-weight: 500; white-space: nowrap; }
     .entity-link:hover { text-decoration: underline; }
@@ -43,11 +33,11 @@
     .vip-modal-mask {
       position: fixed; inset: 0; z-index: 1200;
       background: var(--color-overlay, rgba(15, 23, 42, .45));
-      display: none; align-items: center; justify-content: center; padding: 16px;
+      display: none; align-items: center; justify-content: center; padding: 24px;
     }
     .vip-modal-mask.is-open { display: flex; }
     .vip-modal-dialog {
-      width: min(560px, 100%); max-height: 90vh;
+      width: min(560px, 100%); max-height: calc(100vh - 48px);
       background: var(--ant-color-bg-container, #fff);
       border: 1px solid var(--ant-color-split, #ebebeb);
       border-radius: 18px;
@@ -76,14 +66,14 @@
   {{ ds_sprite()|safe }}
   <header class="ant-header"><div class="in">
     <a class="brand" href="/"><img class="brand-logo" src="/ds/brand/logo-blue.png" srcset="/ds/brand/logo-blue@2x.png 2x" alt="猛士" height="28">VIP 保养提醒控制台</a>
-    <nav class="vip-nav" aria-label="主导航">
+    <nav class="ds-nav" aria-label="主导航">
       {{ vip_nav_links() }}
     </nav>
   </div></header>
   <div class="container"{% if request.path != '/' %} data-ds-back="/" data-ds-back-label="仪表盘"{% endif %}>
     {% block content %}{% endblock %}
   </div>
-  <footer class="ant-page-footer" style="text-align:center;padding:0 var(--ant-space-4) var(--ant-space-5)">猛士科技 · 交付服务部 · 服务运营 · 刘明轩开发</footer>
+  <footer class="ant-page-footer" style="text-align:center;padding:0 var(--ds-page-pad, 24px) var(--ant-space-5)">猛士科技 · 交付服务部 · 服务运营 · 刘明轩开发</footer>
   <script>{{ ds_cards()|safe }}</script>
 </body>
 </html>

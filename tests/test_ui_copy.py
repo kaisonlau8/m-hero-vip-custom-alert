@@ -72,7 +72,14 @@ def test_dashboard_uses_clean_business_copy_without_dms_browser_controls(monkeyp
     assert 'id="vip-nat-del-modal"' in contacts_visible
 
     base_html = (web_console.PLUGIN_ROOT / "templates" / "base.html").read_text(encoding="utf-8")
-    assert ".vip-nav { display: flex; gap: var(--ant-space-1); flex: 0 1 auto; min-width: 0; }" in base_html
+    ds_css = (web_console.PLUGIN_ROOT / "ds" / "antd-lite.css").read_text(encoding="utf-8")
+    assert "--ds-page-max: 1360px;" in ds_css
+    assert "--ds-page-pad: 24px;" in ds_css
+    assert "--ant-header-height: 56px;" in ds_css
+    assert '<nav class="ds-nav" aria-label="主导航">' in base_html
+    assert "max-width: 960px" not in base_html
+    assert "max-width: 1080px" not in base_html
+    assert "max-width: 1280px" not in base_html
     assert 'href="/notifications"' in base_html
 
 

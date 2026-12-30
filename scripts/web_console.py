@@ -83,10 +83,148 @@ _mhero_auth_init(
     app,
     "vip",
     default_mode="off",
+    read_role="supervisor",
+    write_role="admin",
+    user_get_paths=["/", "/api/vip/status", "/api/status"],
+    admin_paths=[
+        "/notifications",
+        "/notifications/*",
+        "/api/notifications/*",
+        "/api/todo-settings",
+        "/contacts/todo-settings",
+        "/rules",
+        "/rules/*",
+        "/api/contacts/national",
+        "/api/contacts/national/*",
+        "/contacts/national/*",
+        "/contacts/sync",
+        "/api/vip/sync",
+        "/api/vip/crawl",
+        "/api/vip/pipeline",
+        "/api/vip/scheduler/*",
+    ],
     public_paths=["/feishu/card"],
     public_get_paths=["/healthz", "/ds/brand/*", "/favicon.ico"],
     userbar=True,
 )
+
+
+_VALID_ROLES = frozenset({"admin", "readonly_admin", "supervisor", "store", "user"})
+
+
+def _current_session():
+    return getattr(g, "mhero_session", None)
+
+
+def _effective_role() -> str:
+    sess = _current_session()
+    if sess is None:
+        auth = app.extensions.get("mhero_auth")
+        if auth is not None and auth.effective_mode() == "on":
+            return "user"
+        dev_role = (os.getenv("VIP_DEV_ROLE") or "admin").strip().lower()
+        return dev_role if dev_role in _VALID_ROLES else "admin"
+    if getattr(sess, "via", "") == "auth-off":
+        dev_role = (os.getenv("VIP_DEV_ROLE") or "admin").strip().lower()
+        return dev_role if dev_role in _VALID_ROLES else "admin"
+    role = str(getattr(sess, "role", "") or "user").strip().lower()
+    return role if role in _VALID_ROLES else "user"
+
+
+def _session_store_codes() -> tuple[str, ...]:
+    sess = _current_session()
+    if sess is not None and getattr(sess, "via", "") != "auth-off":
+        raw = getattr(sess, "store_codes", ()) or ()
+        return tuple(dict.fromkeys(str(c).strip().upper() for c in raw if str(c).strip()))
+    env_raw = (os.getenv("VIP_DEV_STORE_CODES") or "").strip()
+    if not env_raw:
+        return ()
+    return tuple(dict.fromkeys(x.strip().upper() for x in env_raw.split(",") if x.strip()))
+
+
+def _can_read_store(
+    store_code: str | None,
+    store_name: str | None = "",
+    *,
+    local_by_code: dict[str, dict[str, Any]] | None = None,
+    local_by_name: dict[str, dict[str, Any]] | None = None,
+) -> bool:
+    role = _effective_role()
+    if role in ("admin", "readonly_admin", "supervisor"):
+        return True
+    if role != "store":
+        return False
+    allowed = set(_session_store_codes())
+    if not allowed:
+        return False
+    raw_c = str(store_code or "").strip().upper()
+    if raw_c and raw_c in allowed:
+        return True
+    sess = _current_session()
+    if sess is not None and getattr(sess, "via", "") != "auth-off" and hasattr(sess, "can_read_store"):
+        if raw_c and sess.can_read_store(raw_c):
+            return True
+        if store_name and sess.can_read_store(store_name):
+            return True
+    canon_c, _ = _resolve_store_ref(
+        store_code,
+        store_name,
+        local_by_code=local_by_code,
+        local_by_name=local_by_name,
+    )
+    return bool(canon_c and canon_c in allowed)
+
+
+def _deny_forbidden(*, as_json: bool = False, message: str = "权限不足"):
+    if as_json:
+        return jsonify({"ok": False, "error": "forbidden", "message": message}), 403
+    abort(403, description=message)
+
+
+def _require_roles(allowed_roles: tuple[str, ...], *, as_json: bool = False, message: str = "权限不足"):
+    if _effective_role() in allowed_roles:
+        return None
+    return _deny_forbidden(as_json=as_json, message=message)
+
+
+def _nav_permissions() -> dict[str, bool]:
+    role = _effective_role()
+    return {
+        "is_admin": role == "admin",
+        "is_readonly_admin": role == "readonly_admin",
+        "is_supervisor": role == "supervisor",
+        "is_store": role == "store",
+        "is_user": role == "user",
+        "can_write_global": role == "admin",
+        "can_view_config": role in ("admin", "readonly_admin"),
+        "can_view_details": role in ("admin", "readonly_admin", "supervisor", "store"),
+        "show_contacts": role in ("admin", "readonly_admin", "supervisor"),
+        "show_notifications": role in ("admin", "readonly_admin"),
+    }
+
+
+@app.before_request
+def _enforce_role_guards():
+    path = request.path
+    if path in ("/healthz", "/favicon.ico", "/feishu/card") or path.startswith(("/ds/", "/_auth/")):
+        return None
+    role = _effective_role()
+    safe = request.method in ("GET", "HEAD", "OPTIONS")
+    wants_json = path.startswith("/api/")
+    if path in ("/notifications", "/rules") or path.startswith(("/notifications/", "/api/notifications/", "/rules/")):
+        if role not in ("admin", "readonly_admin"):
+            return _deny_forbidden(as_json=wants_json, message="仅管理员可访问通知管理")
+        if not safe and role != "admin":
+            return _deny_forbidden(as_json=wants_json, message="仅管理员可修改通知配置")
+    return None
+
+
+@app.context_processor
+def _inject_vip_template_vars():
+    return {
+        "user_role": _effective_role(),
+        "nav_perms": _nav_permissions(),
+    }
 
 
 def _resolve_runtime_dir() -> Path:
@@ -677,37 +815,111 @@ def _load_vip_reminder_rows(
     }
 
 
+def _build_vip_summary_tables() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """为普通用户（user）构建全国/区域/门店级汇总统计，不含单客/单车 VIN 明细。"""
+    all_data = _load_vip_reminder_rows(host_header=_entity_host_header(), limit=5000)
+    reg_agg: dict[str, dict[str, Any]] = {}
+    st_agg: dict[str, dict[str, Any]] = {}
+    for row in all_data.get("items") or []:
+        reg = str(row.get("region") or "未分区").strip() or "未分区"
+        r_ent = reg_agg.setdefault(reg, {"region": reg, "pending": 0, "sent": 0, "total": 0})
+        if row.get("status") == "pending":
+            r_ent["pending"] += 1
+        else:
+            r_ent["sent"] += 1
+        r_ent["total"] += 1
+
+        sn = str(row.get("store_name") or row.get("store_code") or "未命名门店").strip()
+        sk = str(row.get("store_code") or sn)
+        s_ent = st_agg.setdefault(sk, {"store_name": sn, "region": reg, "pending": 0, "sent": 0, "total": 0})
+        if row.get("status") == "pending":
+            s_ent["pending"] += 1
+        else:
+            s_ent["sent"] += 1
+        s_ent["total"] += 1
+    regions = sorted(reg_agg.values(), key=lambda x: (-x["pending"], -x["total"], x["region"]))
+    stores = sorted(st_agg.values(), key=lambda x: (-x["pending"], -x["total"], x["store_name"]))
+    return regions, stores
+
+
 @app.route("/")
 def dashboard():
+    role = _effective_role()
     hub_info = get_hub_status()
-    reminders = _load_vip_reminder_rows(host_header=_entity_host_header())
+    host_hdr = _entity_host_header()
+
+    if role == "user":
+        summary_regions, summary_stores = _build_vip_summary_tables()
+        return render_template(
+            "dashboard.html",
+            hub_info=hub_info,
+            reminders=None,
+            summary_regions=summary_regions,
+            summary_stores=summary_stores,
+            store_scope_empty=False,
+        )
+
+    if role == "store":
+        allowed = set(_session_store_codes())
+        if not allowed:
+            return render_template(
+                "dashboard.html",
+                hub_info={**hub_info, "record_count": 0},
+                reminders={"total": 0, "pending_count": 0, "sent_count": 0, "items": []},
+                summary_regions=[],
+                summary_stores=[],
+                store_scope_empty=True,
+            )
+        reminders = _load_vip_reminder_rows(host_header=host_hdr, limit=100, store_codes=allowed)
+        return render_template(
+            "dashboard.html",
+            hub_info={**hub_info, "record_count": reminders["total"]},
+            reminders=reminders,
+            summary_regions=[],
+            summary_stores=[],
+            store_scope_empty=False,
+        )
+
+    reminders = _load_vip_reminder_rows(host_header=host_hdr)
     return render_template(
         "dashboard.html",
         hub_info=hub_info,
         reminders=reminders,
+        summary_regions=[],
+        summary_stores=[],
+        store_scope_empty=False,
     )
 
 
 @app.route("/api/vip/reminders")
 def api_vip_reminders():
-    data = _load_vip_reminder_rows(host_header=_entity_host_header())
+    denied = _require_roles(
+        ("admin", "readonly_admin", "supervisor", "store"),
+        as_json=True,
+        message="当前账号无权查看单客单车 VIP 明细",
+    )
+    if denied is not None:
+        return denied
+    role = _effective_role()
+    host_hdr = _entity_host_header()
+    if role == "store":
+        allowed = set(_session_store_codes())
+        if not allowed:
+            return jsonify({"ok": True, "total": 0, "pending_count": 0, "sent_count": 0, "items": []})
+        data = _load_vip_reminder_rows(host_header=host_hdr, store_codes=allowed)
+        return jsonify({"ok": True, **data})
+    data = _load_vip_reminder_rows(host_header=host_hdr)
     return jsonify({"ok": True, **data})
 
 
 def _can_edit_todo_settings() -> bool:
-    sess = getattr(g, "mhero_session", None)
-    if sess is None:
-        return True
-    if getattr(sess, "via", "") == "auth-off":
-        dev_role = (os.getenv("VIP_DEV_ROLE") or "admin").strip().lower()
-        return dev_role == "admin"
-    return getattr(sess, "role", "") == "admin"
+    return _effective_role() == "admin"
 
 
 def _require_todo_admin(*, as_json: bool = False):
     if _can_edit_todo_settings():
         return None
-    msg = "权限不足：仅管理员可修改飞书待办创建配置"
+    msg = "权限不足：仅管理员可修改配置"
     if as_json:
         return jsonify({"ok": False, "error": "forbidden", "message": msg}), 403
     abort(403, description=msg)
@@ -727,6 +939,13 @@ def _format_todo_settings_saved_msg(saved: dict[str, bool]) -> str:
 
 @app.route("/contacts")
 def contacts_page():
+    denied = _require_roles(
+        ("admin", "readonly_admin", "supervisor"),
+        as_json=False,
+        message="当前账号无权查看门店联系人",
+    )
+    if denied is not None:
+        return denied
     from directory_sync import build_staff_directory, load_directory, load_sync_state, national_rows_for_page
     from match_and_notify import load_todo_settings
 
@@ -772,6 +991,13 @@ def contacts_page():
 
 @app.route("/stores/<store_code>")
 def store_detail_page(store_code: str):
+    denied = _require_roles(
+        ("admin", "readonly_admin", "supervisor", "store"),
+        as_json=False,
+        message="当前账号无权查看单店 VIP 明细",
+    )
+    if denied is not None:
+        return denied
     from bitable_sync import load_vip_cache
     from directory_sync import load_directory
 
@@ -786,6 +1012,14 @@ def store_detail_page(store_code: str):
     local_store = local_by_code.get(canon_code) or local_by_code.get(raw_code)
     if local_store is None and detail.get("name"):
         local_store = local_by_name.get(str(detail.get("name") or "").strip())
+
+    if _effective_role() == "store":
+        store_name_probe = str(detail.get("name") or (local_store or {}).get("name") or "").strip()
+        if not (
+            _can_read_store(canon_code, store_name_probe, local_by_code=local_by_code, local_by_name=local_by_name)
+            or _can_read_store(raw_code, store_name_probe, local_by_code=local_by_code, local_by_name=local_by_name)
+        ):
+            abort(403, description="门店角色仅可查看所属门店数据")
 
     match_codes = {
         c
@@ -963,6 +1197,9 @@ def api_todo_settings():
     from match_and_notify import load_todo_settings, save_todo_settings
 
     if request.method == "GET":
+        denied = _require_roles(("admin", "readonly_admin"), as_json=True, message="仅管理员可查看通知配置")
+        if denied is not None:
+            return denied
         return jsonify({"ok": True, **load_todo_settings()})
 
     denied = _require_todo_admin(as_json=True)
@@ -983,6 +1220,9 @@ def api_todo_settings():
 
 @app.route("/contacts/sync", methods=["POST"])
 def contacts_sync():
+    denied = _require_todo_admin(as_json=False)
+    if denied is not None:
+        return denied
     from directory_sync import sync_directory
 
     try:
@@ -998,6 +1238,9 @@ def api_contacts_national():
     from directory_sync import build_staff_directory, national_rows_for_page, upsert_national_recipient
 
     if request.method == "GET":
+        denied = _require_roles(("admin", "readonly_admin"), as_json=True, message="仅管理员可查看全国收件人接口")
+        if denied is not None:
+            return denied
         return jsonify(
             {
                 "ok": True,
@@ -1324,6 +1567,7 @@ def _run_in_thread(fn, *args, **kwargs) -> None:
 
 
 def _vip_status_payload() -> dict[str, Any]:
+    role = _effective_role()
     sync_state: dict[str, Any] = {}
     sync_path = RUNTIME_DIR / "bitable-sync-state.json"
     if sync_path.exists():
@@ -1331,6 +1575,41 @@ def _vip_status_payload() -> dict[str, Any]:
             sync_state = json.loads(sync_path.read_text(encoding="utf-8"))
         except Exception:
             sync_state = {}
+    hub = dict(get_hub_status())
+    if role == "store":
+        allowed = set(_session_store_codes())
+        if not allowed:
+            vip_count = 0
+            sent_count = 0
+            hub["record_count"] = 0
+        else:
+            from bitable_sync import load_vip_cache
+
+            try:
+                vip_cache = load_vip_cache() or {}
+            except Exception:  # noqa: BLE001
+                vip_cache = {}
+            rem = _load_vip_reminder_rows(host_header=_entity_host_header(), limit=500, store_codes=allowed)
+            store_vips = _lookup_store_vip_vehicles(allowed, vip_cache)
+            for it in rem.get("items") or []:
+                v = str(it.get("vin") or "").strip().upper()
+                if v and v not in store_vips:
+                    store_vips[v] = {"vin": v}
+            vip_count = len(store_vips)
+            sent_count = int(rem.get("sent_count") or 0)
+            hub["record_count"] = int(rem.get("total") or 0)
+        return {
+            "task_running": _task_state["running"],
+            "scheduler_running": _task_state["scheduler_running"],
+            "last_error": "",
+            "last_result": None,
+            "sync_state": {"synced_at": str(sync_state.get("synced_at") or "")},
+            "vip_count": vip_count,
+            "sent_count": sent_count,
+            "dms_hub": hub,
+            "latest_download": hub.get("synced_at") or "",
+        }
+
     vip_cache = PLUGIN_ROOT / "data" / "vip_cache.json"
     sent = PLUGIN_ROOT / "data" / "sent_tasks.json"
     vip_count = 0
@@ -1345,14 +1624,18 @@ def _vip_status_payload() -> dict[str, Any]:
             sent_count = len(json.loads(sent.read_text(encoding="utf-8")).get("tasks") or {})
         except Exception:
             pass
-    hub = get_hub_status()
+    show_detail_state = role in ("admin", "readonly_admin", "supervisor")
     return {
         "task_running": _task_state["running"],
         "scheduler_running": _task_state["scheduler_running"],
-        "last_error": _sanitize_ui_error(_task_state["last_error"]),
-        "last_result": mask_sensitive_obj(
-            _task_state["last_result"],
-            skip_keys=("url", "href", "vehicle_url", "owner_url", "action_url"),
+        "last_error": _sanitize_ui_error(_task_state["last_error"]) if show_detail_state else "",
+        "last_result": (
+            mask_sensitive_obj(
+                _task_state["last_result"],
+                skip_keys=("url", "href", "vehicle_url", "owner_url", "action_url"),
+            )
+            if show_detail_state
+            else None
         ),
         "sync_state": mask_sensitive_obj(
             sync_state,
@@ -1372,6 +1655,9 @@ def api_vip_status():
 
 @app.route("/api/vip/sync", methods=["POST"])
 def api_vip_sync():
+    denied = _require_todo_admin(as_json=True)
+    if denied is not None:
+        return denied
     if _task_state["running"]:
         return jsonify({"ok": False, "error": "已有任务在执行"}), 409
 
@@ -1392,6 +1678,9 @@ def api_vip_sync():
 
 @app.route("/api/vip/pipeline", methods=["POST"])
 def api_vip_pipeline():
+    denied = _require_todo_admin(as_json=True)
+    if denied is not None:
+        return denied
     if _task_state["running"]:
         return jsonify({"ok": False, "error": "已有任务在执行"}), 409
     payload = request.json or {}
@@ -1418,6 +1707,9 @@ def api_vip_pipeline():
 
 @app.route("/api/vip/crawl", methods=["POST"])
 def api_vip_crawl():
+    denied = _require_todo_admin(as_json=True)
+    if denied is not None:
+        return denied
     if _task_state["running"]:
         return jsonify({"ok": False, "error": "已有任务在执行"}), 409
 
@@ -1507,6 +1799,9 @@ def _start_vip_scheduler() -> bool:
 
 @app.route("/api/vip/scheduler/start", methods=["POST"])
 def api_vip_scheduler_start():
+    denied = _require_todo_admin(as_json=True)
+    if denied is not None:
+        return denied
     if _task_state["scheduler_running"]:
         return jsonify({"ok": True, "message": "定时等候已在运行"})
     _start_vip_scheduler()
@@ -1515,6 +1810,9 @@ def api_vip_scheduler_start():
 
 @app.route("/api/vip/scheduler/stop", methods=["POST"])
 def api_vip_scheduler_stop():
+    denied = _require_todo_admin(as_json=True)
+    if denied is not None:
+        return denied
     _task_state["scheduler_stop"] = True
     _task_state["scheduler_running"] = False
     _set_scheduler_enabled(False)

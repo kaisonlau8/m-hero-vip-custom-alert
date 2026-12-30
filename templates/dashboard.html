@@ -32,9 +32,18 @@
   </div>
 </div>
 
-<div class="ant-card">
-  <div class="ant-card-head"><h2 class="ant-card-head-title">VIP 任务</h2><div class="ant-card-extra"><span class="ant-card-head-sub">每日 00:00 更新名单 · 09:00 自动匹配并发送提醒</span></div></div>
+{% if store_scope_empty %}
+<div class="ant-card" style="margin-bottom:16px;">
   <div class="ant-card-body">
+    <div class="vip-empty">当前账号暂未绑定所属门店，请联系管理员在账号管理中绑定门店后查看本店 VIP 保养提醒。</div>
+  </div>
+</div>
+{% endif %}
+
+<div class="ant-card">
+  <div class="ant-card-head"><h2 class="ant-card-head-title">{{ 'VIP 任务' if nav_perms.can_write_global else '任务运行状态' }}</h2><div class="ant-card-extra"><span class="ant-card-head-sub">每日 00:00 更新名单 · 09:00 自动匹配并发送提醒</span></div></div>
+  <div class="ant-card-body">
+  {% if nav_perms.can_write_global %}
   <div class="ant-flex">
     <button class="ant-btn" id="btn-vip-sync" type="button" onclick="vipSync(this)"><svg class="ai" aria-hidden="true"><use href="#i-reload"/></svg>更新名单</button>
     <button class="ant-btn" id="btn-vip-crawl" type="button" onclick="vipCrawl(this)"><svg class="ai" aria-hidden="true"><use href="#i-cloud-download"/></svg>更新保养数据</button>
@@ -43,10 +52,52 @@
     <button class="ant-btn" id="btn-sched-start" type="button" onclick="schedStart(this)"><svg class="ai" aria-hidden="true"><use href="#i-clock-circle"/></svg>启动定时等候</button>
     <button class="ant-btn" id="btn-sched-stop" type="button" onclick="schedStop(this)"><svg class="ai" aria-hidden="true"><use href="#i-stop"/></svg>停止定时</button>
   </div>
-  <p class="muted ant-mt-3" id="vip-detail" data-af-placeholder-spin="sm" data-ds-skeleton>加载中…</p>
+  {% endif %}
+  <p class="muted {{ 'ant-mt-3' if nav_perms.can_write_global else '' }}" id="vip-detail" data-af-placeholder-spin="sm" data-ds-skeleton>加载中…</p>
   </div>
 </div>
 
+{% if nav_perms.is_user %}
+<div class="ant-card" style="margin-top:16px;">
+  <div class="ant-card-head"><h2 class="ant-card-head-title">区域汇总概览</h2></div>
+  <div class="ant-card-body">
+    {% if summary_regions %}
+    <div class="vip-table-scroll" role="region" aria-label="区域汇总概览（可横向滚动）" tabindex="0">
+      <table>
+        <thead><tr><th>区域</th><th>待提醒</th><th>已提醒</th><th>合计</th></tr></thead>
+        <tbody>
+          {% for r in summary_regions %}
+          <tr><td>{{ r.region }}</td><td>{{ r.pending }}</td><td>{{ r.sent }}</td><td>{{ r.total }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="vip-empty">暂无区域汇总统计数据。</div>
+    {% endif %}
+  </div>
+</div>
+
+<div class="ant-card" style="margin-top:16px;">
+  <div class="ant-card-head"><h2 class="ant-card-head-title">门店汇总概览</h2></div>
+  <div class="ant-card-body">
+    {% if summary_stores %}
+    <div class="vip-table-scroll" role="region" aria-label="门店汇总概览（可横向滚动）" tabindex="0">
+      <table>
+        <thead><tr><th>门店</th><th>区域</th><th>待提醒</th><th>已提醒</th><th>合计</th></tr></thead>
+        <tbody>
+          {% for s in summary_stores %}
+          <tr><td>{{ s.store_name }}</td><td>{{ s.region }}</td><td>{{ s.pending }}</td><td>{{ s.sent }}</td><td>{{ s.total }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="vip-empty">暂无门店汇总统计数据。</div>
+    {% endif %}
+  </div>
+</div>
+{% else %}
 <div class="ant-card" id="vip-reminders-card" style="margin-top:16px;">
   <div class="ant-card-head">
     <h2 class="ant-card-head-title">VIP 保养提醒明细</h2>
@@ -122,8 +173,10 @@
     </div>
   </div>
 </div>
+{% endif %}
 
 <script>
+var VIP_CAN_VIEW_DETAILS = {{ 'true' if nav_perms.can_view_details else 'false' }};
 var VIP_ACTION_IDS = ['btn-vip-sync', 'btn-vip-crawl', 'btn-vip-pipeline', 'btn-vip-dry'];
 var vipActionPending = false;
 var vipLoaded = false;
@@ -215,6 +268,7 @@ function renderVipReminders(data) {
 }
 
 function refreshVipReminders() {
+  if (!VIP_CAN_VIEW_DETAILS) return Promise.resolve(null);
   return fetch('/api/vip/reminders').then(function (r) { return r.json(); }).then(function (d) {
     if (d && d.ok) renderVipReminders(d);
     return d;
