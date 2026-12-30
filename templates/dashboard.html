@@ -47,11 +47,156 @@
   </div>
 </div>
 
+<div class="ant-card" id="vip-reminders-card" style="margin-top:16px;">
+  <div class="ant-card-head">
+    <h2 class="ant-card-head-title">VIP 保养提醒明细</h2>
+    <div class="ant-card-extra">
+      <span class="ant-tag" id="vip-reminders-summary">
+        {% if reminders and reminders.total %}
+          待提醒 {{ reminders.pending_count }} · 已提醒 {{ reminders.sent_count }}
+        {% else %}
+          共 0 条
+        {% endif %}
+      </span>
+    </div>
+  </div>
+  <div class="ant-card-body">
+    <div class="vip-table-scroll" id="vip-reminders-wrap" role="region" aria-label="VIP 保养提醒明细（可横向滚动）" tabindex="0"{% if not (reminders and reminders.get('items')) %} style="display:none;"{% endif %}>
+      <table data-ds-primary>
+        <thead>
+          <tr>
+            <th>状态</th>
+            <th>车主</th>
+            <th>VIN</th>
+            <th>VIP 级别</th>
+            <th>门店</th>
+            <th>区域</th>
+            <th>任务类型</th>
+            <th>到期 / 提醒时间</th>
+          </tr>
+        </thead>
+        <tbody id="vip-reminders-tbody">
+          {% for row in (reminders.get('items') if reminders else []) %}
+          <tr>
+            <td>
+              {% if row.status == 'pending' %}
+                <span class="ant-tag ant-tag-orange">待提醒</span>
+              {% else %}
+                <span class="ant-tag ant-tag-green">已提醒</span>
+              {% endif %}
+            </td>
+            <td>
+              {% if row.owner_url and (row.owner_name or row.owner_id) %}
+                <a class="entity-link" href="{{ row.owner_url }}" target="_blank" rel="noopener" data-ds-link="off">{{ row.owner_name or row.owner_id }}</a>
+              {% elif row.owner_name %}
+                {{ row.owner_name }}
+              {% else %}
+                —
+              {% endif %}
+            </td>
+            <td>
+              {% if row.vin and row.vehicle_url %}
+                <a class="entity-link entity-link-vin" href="{{ row.vehicle_url }}" target="_blank" rel="noopener" data-ds-link="off">{{ row.vin }}</a>
+              {% else %}
+                {{ row.vin or '—' }}
+              {% endif %}
+            </td>
+            <td>{{ row.vip_level or '—' }}</td>
+            <td>{{ row.store_name or '—' }}</td>
+            <td>{{ row.region or '—' }}</td>
+            <td>{{ row.task_type or '—' }}</td>
+            <td>{{ row.time_display or '—' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="vip-empty" id="vip-reminders-empty"{% if reminders and reminders.get('items') %} style="display:none;"{% endif %}>
+      暂无待跟进或最近提醒的 VIP 车辆记录。
+    </div>
+  </div>
+</div>
+
 <script>
 var VIP_ACTION_IDS = ['btn-vip-sync', 'btn-vip-crawl', 'btn-vip-pipeline', 'btn-vip-dry'];
 var vipActionPending = false;
 var vipLoaded = false;
 var loadErrorShown = false;
+var prevTaskRunning = false;
+
+function makeEntityLink(href, label, extraClass) {
+  var a = document.createElement('a');
+  a.className = extraClass ? ('entity-link ' + extraClass) : 'entity-link';
+  a.href = href;
+  a.target = '_blank';
+  a.rel = 'noopener';
+  a.setAttribute('data-ds-link', 'off');
+  a.textContent = label;
+  return a;
+}
+
+function renderVipReminders(data) {
+  var summary = document.getElementById('vip-reminders-summary');
+  var wrap = document.getElementById('vip-reminders-wrap');
+  var tbody = document.getElementById('vip-reminders-tbody');
+  var empty = document.getElementById('vip-reminders-empty');
+  if (!tbody) return;
+  var items = (data && Array.isArray(data.items)) ? data.items : [];
+  if (summary) {
+    if (data && data.total) {
+      summary.textContent = '待提醒 ' + (data.pending_count || 0) + ' · 已提醒 ' + (data.sent_count || 0);
+    } else {
+      summary.textContent = '共 0 条';
+    }
+  }
+  tbody.replaceChildren();
+  if (!items.length) {
+    if (wrap) wrap.style.display = 'none';
+    if (empty) empty.style.display = '';
+    return;
+  }
+  if (wrap) wrap.style.display = '';
+  if (empty) empty.style.display = 'none';
+  items.forEach(function (row) {
+    var tr = document.createElement('tr');
+    var tdStatus = document.createElement('td');
+    var tag = document.createElement('span');
+    tag.className = row.status === 'pending' ? 'ant-tag ant-tag-orange' : 'ant-tag ant-tag-green';
+    tag.textContent = row.status_label || (row.status === 'pending' ? '待提醒' : '已提醒');
+    tdStatus.appendChild(tag);
+    tr.appendChild(tdStatus);
+
+    var tdOwner = document.createElement('td');
+    if (row.owner_url && (row.owner_name || row.owner_id)) {
+      tdOwner.appendChild(makeEntityLink(row.owner_url, row.owner_name || row.owner_id, ''));
+    } else {
+      tdOwner.textContent = row.owner_name || '—';
+    }
+    tr.appendChild(tdOwner);
+
+    var tdVin = document.createElement('td');
+    if (row.vin && row.vehicle_url) {
+      tdVin.appendChild(makeEntityLink(row.vehicle_url, row.vin, 'entity-link-vin'));
+    } else {
+      tdVin.textContent = row.vin || '—';
+    }
+    tr.appendChild(tdVin);
+
+    ['vip_level', 'store_name', 'region', 'task_type', 'time_display'].forEach(function (k) {
+      var td = document.createElement('td');
+      td.textContent = row[k] || '—';
+      tr.appendChild(td);
+    });
+    tbody.appendChild(tr);
+  });
+}
+
+function refreshVipReminders() {
+  return fetch('/api/vip/reminders').then(function (r) { return r.json(); }).then(function (d) {
+    if (d && d.ok) renderVipReminders(d);
+    return d;
+  }).catch(function () { return null; });
+}
 
 function setCount(id, value) {
   var el = document.getElementById(id);
@@ -112,6 +257,10 @@ function refreshVipStatus() {
     if (d.last_error) parts.push('错误: ' + d.last_error);
     setVipDetail(parts.join(' · '), !!d.task_running);
     if (!vipActionPending) setVipActionsLocked(!!d.task_running);
+    if (prevTaskRunning && !d.task_running) {
+      refreshVipReminders();
+    }
+    prevTaskRunning = !!d.task_running;
     return d;
   }).catch(function () {
     if (!vipLoaded) {

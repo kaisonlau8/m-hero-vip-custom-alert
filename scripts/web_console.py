@@ -13,6 +13,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from flask import Flask, abort, g, jsonify, redirect, render_template, request, send_from_directory, url_for
 
@@ -104,13 +105,234 @@ def healthz():
     return jsonify({"ok": True, "service": "vip-custom-alert"})
 
 
+def _entity_host_header() -> str:
+    try:
+        return str(request.headers.get("X-Forwarded-Host") or request.host or "").strip()
+    except RuntimeError:
+        return ""
+
+
+def _fallback_segments_base(host_header: str = "") -> str:
+    host = str(host_header or "").split(",")[0].strip().split("/")[0].split(":")[0].lower()
+    groups_disabled = (os.getenv("MHERO_GROUPS_DISABLE") or "").strip().lower() in ("1", "true", "yes", "on")
+    groups_url = (os.getenv("MHERO_GROUPS_URL") or "").strip().rstrip("/")
+    if host in ("127.0.0.1", "localhost", "testserver") and groups_url and not groups_disabled:
+        return groups_url
+    base = (os.getenv("MHERO_PUBLIC_BASE_URL") or "https://sso-after-sales.m-hero.com").strip().rstrip("/")
+    return f"{base or 'https://sso-after-sales.m-hero.com'}/segments"
+
+
+def _vehicle_profile_url(vin: str | None, *, host_header: str = "") -> str:
+    val = str(vin or "").strip().upper()
+    if not val:
+        return ""
+    try:
+        from mhero_auth.store_groups import vehicle_profile_url as _shared_vurl
+
+        return str(_shared_vurl(val, host_header=host_header) or "")
+    except Exception:  # noqa: BLE001
+        return f"{_fallback_segments_base(host_header)}/vehicles/{quote(val, safe='')}"
+
+
+def _owner_profile_url(owner_id: str | None, *, host_header: str = "") -> str:
+    val = str(owner_id or "").strip()
+    if not val:
+        return ""
+    try:
+        from mhero_auth.store_groups import owner_profile_url as _shared_ourl
+
+        return str(_shared_ourl(val, host_header=host_header) or "")
+    except Exception:  # noqa: BLE001
+        return f"{_fallback_segments_base(host_header)}/owners/{quote(val, safe='')}"
+
+
+def _lookup_vehicles_owners(
+    vins=(),
+    owner_ids=(),
+    *,
+    host_header: str = "",
+) -> dict[str, dict[str, Any]]:
+    try:
+        from mhero_auth.store_groups import lookup_vehicles_owners as _shared_lookup
+
+        res = _shared_lookup(vins=vins, owner_ids=owner_ids, host_header=host_header)
+        if isinstance(res, dict):
+            return {
+                "by_vin": res.get("by_vin") if isinstance(res.get("by_vin"), dict) else {},
+                "by_owner": res.get("by_owner") if isinstance(res.get("by_owner"), dict) else {},
+            }
+    except Exception:  # noqa: BLE001
+        pass
+    return {"by_vin": {}, "by_owner": {}}
+
+
+def _load_vip_reminder_rows(*, host_header: str = "", limit: int = 100) -> dict[str, Any]:
+    """汇总当前待跟进及最近已提醒的 VIP 保养车辆与车主明细，并补齐人/车专属档案直链。"""
+    from bitable_sync import load_vip_cache
+    from dms_client import _read_local_reminders
+    from match_and_notify import load_sent_tasks, match_vip_tasks
+
+    try:
+        vip_cache = load_vip_cache() or {}
+    except Exception:  # noqa: BLE001
+        vip_cache = {}
+    try:
+        sent_tasks = (load_sent_tasks() or {}).get("tasks") or {}
+    except Exception:  # noqa: BLE001
+        sent_tasks = {}
+
+    raw_rows: list[dict[str, Any]] = []
+    seen_codes: set[str] = set()
+
+    local_payload = None
+    try:
+        local_payload = _read_local_reminders()
+    except Exception:  # noqa: BLE001
+        local_payload = None
+
+    if isinstance(local_payload, dict) and isinstance(local_payload.get("records"), list) and vip_cache:
+        try:
+            matched = match_vip_tasks(local_payload["records"], vip_cache)
+        except Exception:  # noqa: BLE001
+            matched = []
+        for item in matched:
+            if item.get("_store_group_status") == "non_store":
+                continue
+            code = str(item.get("task_code") or "").strip()
+            vin = str(item.get("vin") or "").strip().upper()
+            if not vin:
+                continue
+            if code:
+                seen_codes.add(code)
+            sent_entry = sent_tasks.get(code) if code and isinstance(sent_tasks.get(code), dict) else None
+            is_sent = sent_entry is not None
+            raw_rows.append(
+                {
+                    "task_code": code,
+                    "vin": vin,
+                    "status": "sent" if is_sent else "pending",
+                    "status_label": "已提醒" if is_sent else "待提醒",
+                    "name": str(item.get("name") or item.get("owner_name") or "").strip(),
+                    "vip_level": str(item.get("vip_level") or "").strip(),
+                    "store_name": str(item.get("store_name") or "").strip(),
+                    "region": str(item.get("region") or "").strip(),
+                    "series": str(item.get("aftersales_series") or item.get("series") or "").strip(),
+                    "task_type": str(item.get("task_type") or "保养提醒").strip(),
+                    "due_at": str(item.get("due_at") or "").strip(),
+                    "sent_at": str((sent_entry or {}).get("sent_at") or "").strip(),
+                    "sort_ts": str((sent_entry or {}).get("sent_at") or item.get("due_at") or item.get("created_at") or "").strip(),
+                }
+            )
+
+    # 补充历史已提醒任务（未出现在当前本地保养列表中的最近发送记录）
+    if isinstance(sent_tasks, dict):
+        for code, entry in sent_tasks.items():
+            if not isinstance(entry, dict) or code in seen_codes:
+                continue
+            vin = str(entry.get("vin") or "").strip().upper()
+            if not vin:
+                continue
+            vip_info = vip_cache.get(vin) if isinstance(vip_cache, dict) else None
+            vip_info = vip_info if isinstance(vip_info, dict) else {}
+            raw_rows.append(
+                {
+                    "task_code": str(code),
+                    "vin": vin,
+                    "status": "sent",
+                    "status_label": "已提醒",
+                    "name": str(entry.get("name") or vip_info.get("name") or "").strip(),
+                    "vip_level": str(entry.get("vip_level") or vip_info.get("vip_level") or "").strip(),
+                    "store_name": str(entry.get("store_name") or "").strip(),
+                    "region": str(entry.get("region") or "").strip(),
+                    "series": str(vip_info.get("series") or "").strip(),
+                    "task_type": str(entry.get("task_type") or "保养提醒").strip(),
+                    "due_at": str(entry.get("due_at") or "").strip(),
+                    "sent_at": str(entry.get("sent_at") or "").strip(),
+                    "sort_ts": str(entry.get("sent_at") or "").strip(),
+                }
+            )
+
+    pending_rows = [r for r in raw_rows if r["status"] == "pending"]
+    sent_rows = [r for r in raw_rows if r["status"] == "sent"]
+    pending_rows.sort(key=lambda r: (r["due_at"] or "9999-99-99", r["vin"]))
+    sent_rows.sort(key=lambda r: r["sent_at"], reverse=True)
+    ordered = (pending_rows + sent_rows)[: max(1, int(limit))]
+
+    vins = [r["vin"] for r in ordered if r["vin"]]
+    lookup = _lookup_vehicles_owners(vins=vins, host_header=host_header) if vins else {"by_vin": {}, "by_owner": {}}
+    by_vin = lookup.get("by_vin") or {}
+
+    items: list[dict[str, Any]] = []
+    for row in ordered:
+        vin = row["vin"]
+        vinfo = by_vin.get(vin) if isinstance(by_vin, dict) else None
+        vinfo = vinfo if isinstance(vinfo, dict) else {}
+        vehicle_url = str(vinfo.get("vehicle_url") or "").strip() or _vehicle_profile_url(
+            vin, host_header=host_header
+        )
+        owner_id = str(
+            vinfo.get("primary_person_id")
+            or vinfo.get("owner_id")
+            or vinfo.get("user_id")
+            or ""
+        ).strip()
+        archive_name = str(
+            vinfo.get("primary_person_name")
+            or vinfo.get("owner_name")
+            or vinfo.get("user_name")
+            or ""
+        ).strip()
+        owner_url = ""
+        if owner_id:
+            owner_url = str(vinfo.get("owner_url") or "").strip() or _owner_profile_url(
+                owner_id, host_header=host_header
+            )
+        owner_name = archive_name or row["name"]
+        store_name = row["store_name"] or str(vinfo.get("store_name") or "").strip()
+        items.append(
+            {
+                "task_code": row["task_code"],
+                "vin": vin,
+                "vehicle_url": vehicle_url,
+                "owner_id": owner_id,
+                "owner_name": owner_name,
+                "owner_url": owner_url,
+                "status": row["status"],
+                "status_label": row["status_label"],
+                "vip_level": row["vip_level"],
+                "store_name": store_name,
+                "region": row["region"],
+                "series": row["series"] or str(vinfo.get("series") or "").strip(),
+                "task_type": row["task_type"],
+                "due_at": row["due_at"],
+                "sent_at": row["sent_at"],
+                "time_display": row["sent_at"] or row["due_at"] or "—",
+            }
+        )
+
+    return {
+        "total": len(pending_rows) + len(sent_rows),
+        "pending_count": len(pending_rows),
+        "sent_count": len(sent_rows),
+        "items": items,
+    }
+
+
 @app.route("/")
 def dashboard():
     hub_info = get_hub_status()
+    reminders = _load_vip_reminder_rows(host_header=_entity_host_header())
     return render_template(
         "dashboard.html",
         hub_info=hub_info,
+        reminders=reminders,
     )
+
+
+@app.route("/api/vip/reminders")
+def api_vip_reminders():
+    data = _load_vip_reminder_rows(host_header=_entity_host_header())
+    return jsonify({"ok": True, **data})
 
 
 def _can_edit_todo_settings() -> bool:
