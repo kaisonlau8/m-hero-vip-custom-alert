@@ -8,6 +8,7 @@ from html import escape
 import inspect
 import json
 import os
+import sqlite3
 import sys
 import threading
 import time
@@ -167,9 +168,323 @@ def _lookup_vehicles_owners(
     return {"by_vin": {}, "by_owner": {}}
 
 
-def _load_vip_reminder_rows(*, host_header: str = "", limit: int = 100) -> dict[str, Any]:
-    """汇总当前待跟进及最近已提醒的 VIP 保养车辆与车主明细，并补齐人/车专属档案直链。"""
+_STORE_SYSTEM_ROUTES = (
+    ("groups", "门店总档案", "总档案", "/segments/stores/{code}", 9016),
+    ("contacts", "猛士联络人", "联络人", "/contacts/stores/{code}", 9015),
+    ("cleaner", "企业微信管理", "企业微信", "/timeout/stores/{code}", 5001),
+    ("report", "区域报表", "区域报表", "/report/stores/{code}", 9013),
+    ("nss", "NSS 问卷提醒", "NSS 回访", "/nss/stores/{code}", 9005),
+    ("accident", "事故车提醒", "事故车", "/accident/stores/{code}", 9000),
+    ("vip", "VIP 保养提醒", "VIP 保养", "/vip/stores/{code}", 9002),
+)
+
+
+def _extract_host_name(host_header: str = "") -> str:
+    raw = str(host_header or "").split(",")[0].strip()
+    if not raw:
+        return ""
+    if "://" in raw:
+        raw = raw.split("://", 1)[1]
+    raw = raw.split("/")[0].strip()
+    if raw.startswith("["):
+        end = raw.find("]")
+        return raw[1:end].lower() if end > 0 else raw.lower()
+    return raw.split(":")[0].strip().lower()
+
+
+def _fallback_store_profile_url(
+    store_code: str | None,
+    *,
+    system: str = "groups",
+    host_header: str = "",
+) -> str:
+    code = str(store_code or "").strip().upper()
+    if not code:
+        return ""
+    quoted = quote(code, safe="")
+    route = next((r for r in _STORE_SYSTEM_ROUTES if r[0] == system), _STORE_SYSTEM_ROUTES[0])
+    _, _, _, path_tpl, port = route
+    host = _extract_host_name(host_header)
+    if host in ("127.0.0.1", "localhost", "testserver", "::1"):
+        env_key = f"MHERO_{system.upper()}_URL"
+        env_url = (os.getenv(env_key) or "").strip().rstrip("/")
+        if env_url and env_url.lower() not in ("0", "false", "off", "no", "none"):
+            if env_url.endswith("/api/v1/export"):
+                env_url = env_url[: -len("/api/v1/export")].rstrip("/")
+            return f"{env_url}/stores/{quoted}"
+        return f"http://127.0.0.1:{port}/stores/{quoted}"
+    base = (os.getenv("MHERO_PUBLIC_BASE_URL") or "https://sso-after-sales.m-hero.com").strip().rstrip("/")
+    return f"{base or 'https://sso-after-sales.m-hero.com'}{path_tpl.format(code=quoted)}"
+
+
+def _store_profile_url(
+    store_code: str | None,
+    *,
+    system: str = "groups",
+    host_header: str = "",
+) -> str:
+    code = str(store_code or "").strip().upper()
+    if not code:
+        return ""
+    try:
+        from mhero_auth.store_groups import store_profile_url as _shared_surl
+
+        val = str(_shared_surl(code, system=system, host_header=host_header) or "")
+        if val:
+            return val
+    except Exception:  # noqa: BLE001
+        pass
+    return _fallback_store_profile_url(code, system=system, host_header=host_header)
+
+
+def _build_store_cross_links(
+    store_code: str | None,
+    *,
+    current_system: str = "vip",
+    host_header: str = "",
+) -> list[dict[str, Any]]:
+    code = str(store_code or "").strip().upper()
+    if not code:
+        return []
+    try:
+        from mhero_auth.store_groups import build_store_cross_links as _shared_links
+
+        links = _shared_links(code, current_system=current_system, host_header=host_header)
+        if isinstance(links, list) and links:
+            return links
+    except Exception:  # noqa: BLE001
+        pass
+    return [
+        {
+            "id": sys_id,
+            "label": label,
+            "short_label": short_label,
+            "url": _fallback_store_profile_url(code, system=sys_id, host_header=host_header),
+            "active": sys_id == current_system,
+        }
+        for sys_id, label, short_label, _, _ in _STORE_SYSTEM_ROUTES
+    ]
+
+
+def _lookup_store_detail(store_code: str | None, *, host_header: str = "") -> dict[str, Any]:
+    code = str(store_code or "").strip().upper()
+    if not code:
+        return {}
+    try:
+        from mhero_auth.store_groups import lookup_store_detail as _shared_detail
+
+        detail = _shared_detail(code, host_header=host_header)
+        if isinstance(detail, dict) and detail.get("found"):
+            return detail
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from mhero_auth.store_groups import resolve_store as _shared_resolve
+
+        res = _shared_resolve(code)
+        if isinstance(res, dict) and res.get("status") == "mapped" and res.get("code"):
+            out = dict(res)
+            out["found"] = True
+            return out
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
+
+
+def _build_local_directory_indexes(directory: dict[str, Any] | None) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    by_code: dict[str, dict[str, Any]] = {}
+    by_name: dict[str, dict[str, Any]] = {}
+    stores = (directory or {}).get("stores") if isinstance(directory, dict) else []
+    if not isinstance(stores, list):
+        return by_code, by_name
+    for store in stores:
+        if not isinstance(store, dict):
+            continue
+        code = str(store.get("code") or "").strip().upper()
+        if not code:
+            continue
+        rec = {**store, "code": code}
+        by_code[code] = rec
+        name = str(store.get("name") or "").strip()
+        if name:
+            by_name[name] = rec
+            by_name["".join(name.split())] = rec
+        for alias in store.get("aliases") or []:
+            al = str(alias or "").strip()
+            if al:
+                by_name.setdefault(al, rec)
+                by_name.setdefault("".join(al.split()), rec)
+    return by_code, by_name
+
+
+def _resolve_store_ref(
+    store_code: str | None = "",
+    store_name: str | None = "",
+    *,
+    local_by_code: dict[str, dict[str, Any]] | None = None,
+    local_by_name: dict[str, dict[str, Any]] | None = None,
+) -> tuple[str, str]:
+    raw_code = str(store_code or "").strip()
+    raw_name = str(store_name or "").strip()
+    if not raw_code and not raw_name:
+        return "", ""
+
+    try:
+        from mhero_auth import store_groups as _sg
+
+        if _sg.is_available():
+            res = None
+            if raw_code:
+                res = _sg.resolve_store(raw_code)
+            if (res is None or res.get("status") != "mapped") and raw_name:
+                name_res = _sg.resolve_store(raw_name)
+                if name_res is not None and (name_res.get("status") == "mapped" or res is None):
+                    res = name_res
+            if isinstance(res, dict):
+                status = str(res.get("status") or "").strip()
+                if status == "non_store":
+                    return "", raw_name
+                if status == "mapped" and res.get("code"):
+                    return str(res["code"]).strip().upper(), str(res.get("name") or raw_name).strip()
+    except Exception:  # noqa: BLE001
+        pass
+
+    c_upper = raw_code.upper()
+    if local_by_code and c_upper and c_upper in local_by_code:
+        st = local_by_code[c_upper]
+        return c_upper, str(st.get("name") or raw_name).strip()
+    if local_by_name and raw_name:
+        st = local_by_name.get(raw_name) or local_by_name.get("".join(raw_name.split()))
+        if st and st.get("code"):
+            return str(st["code"]).strip().upper(), str(st.get("name") or raw_name).strip()
+    if c_upper:
+        return c_upper, raw_name
+    return "", raw_name
+
+
+def _local_store_href(store_code: str | None) -> str:
+    code = str(store_code or "").strip().upper()
+    if not code:
+        return ""
+    return f"/stores/{quote(code, safe='')}"
+
+
+def _vip_api_store_url(store_code: str | None, *, host_header: str = "") -> str:
+    """为 JSON API 返回适配当前网关前缀的单店直链（避免 Nginx 不重写 JSON 中 `/stores/`）。"""
+    code = str(store_code or "").strip().upper()
+    if not code:
+        return ""
+    quoted = quote(code, safe="")
+    try:
+        prefix = str(request.headers.get("X-Forwarded-Prefix") or "").strip().rstrip("/")
+    except RuntimeError:
+        prefix = ""
+    if prefix:
+        if not prefix.startswith("/"):
+            prefix = f"/{prefix}"
+        return f"{prefix}/stores/{quoted}"
+    host = _extract_host_name(host_header)
+    if host and host not in ("127.0.0.1", "localhost", "testserver", "::1"):
+        return f"/vip/stores/{quoted}"
+    return f"/stores/{quoted}"
+
+
+def _extract_manager_names(local_store: dict[str, Any] | None, detail: dict[str, Any] | None = None) -> list[str]:
+    names: list[str] = []
+    seen: set[str] = set()
+    if isinstance(local_store, dict):
+        mgrs = list(local_store.get("service_managers") or [])
+        if isinstance(local_store.get("service_manager"), dict):
+            mgrs.append(local_store["service_manager"])
+        for m in mgrs:
+            if not isinstance(m, dict):
+                continue
+            nm = mask_sensitive_text(str(m.get("name") or "").strip())
+            if nm and nm not in seen:
+                seen.add(nm)
+                names.append(nm)
+    if not names and isinstance(detail, dict):
+        raw_list = detail.get("service_manager_names") or detail.get("service_managers") or []
+        if isinstance(raw_list, list):
+            for item in raw_list:
+                nm_raw = item.get("name") if isinstance(item, dict) else item
+                nm = mask_sensitive_text(str(nm_raw or "").strip())
+                if nm and nm not in seen:
+                    seen.add(nm)
+                    names.append(nm)
+    return names
+
+
+def _lookup_store_vip_vehicles(
+    match_codes: set[str],
+    vip_cache: dict[str, dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """只读查询归属本店的 VIP 车辆 VIN 映射（基于 store_groups.sqlite3，无库静默降级）。"""
+    if not match_codes or not vip_cache:
+        return {}
+    if os.getenv("MHERO_GROUPS_DISABLE", "").strip().lower() in ("1", "true", "yes", "on"):
+        return {}
+    env_db = os.getenv("MHERO_GROUPS_DB_PATH", "").strip()
+    db_path = Path(env_db).expanduser() if env_db else Path("/home/ubuntu/m-hero-run/data/store-groups/store_groups.sqlite3")
+    try:
+        if not db_path.is_file():
+            return {}
+    except OSError:
+        return {}
+
+    codes = sorted({c.strip().upper() for c in match_codes if str(c or "").strip()})
+    if not codes:
+        return {}
+
+    out: dict[str, dict[str, Any]] = {}
+    conn: sqlite3.Connection | None = None
+    try:
+        uri = f"file:{quote(str(db_path.resolve()))}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=1.5)
+        conn.row_factory = sqlite3.Row
+        va_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(vehicle_attribution)").fetchall()}
+        if "vin" not in va_cols:
+            return {}
+        conds = []
+        params: list[str] = []
+        ph = ",".join("?" for _ in codes)
+        if "target_code" in va_cols:
+            conds.append(f"UPPER(target_code) IN ({ph})")
+            params.extend(codes)
+        if "own_store_code" in va_cols:
+            conds.append(f"UPPER(own_store_code) IN ({ph})")
+            params.extend(codes)
+        if not conds:
+            return {}
+        rows = conn.execute(
+            f"SELECT vin FROM vehicle_attribution WHERE {' OR '.join(conds)}",
+            params,
+        ).fetchall()
+        for row in rows:
+            vin_u = str(row["vin"] or "").strip().upper()
+            if vin_u and vin_u in vip_cache:
+                out[vin_u] = vip_cache[vin_u]
+    except (sqlite3.Error, OSError):
+        pass
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+    return out
+
+
+def _load_vip_reminder_rows(
+    *,
+    host_header: str = "",
+    limit: int = 100,
+    store_codes: set[str] | None = None,
+    directory: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """汇总当前待跟进及最近已提醒的 VIP 保养车辆与车主明细，并补齐人/车/门店专属档案直链。"""
     from bitable_sync import load_vip_cache
+    from directory_sync import load_directory
     from dms_client import _read_local_reminders
     from match_and_notify import load_sent_tasks, match_vip_tasks
 
@@ -181,6 +496,12 @@ def _load_vip_reminder_rows(*, host_header: str = "", limit: int = 100) -> dict[
         sent_tasks = (load_sent_tasks() or {}).get("tasks") or {}
     except Exception:  # noqa: BLE001
         sent_tasks = {}
+    if directory is None:
+        try:
+            directory = load_directory()
+        except Exception:  # noqa: BLE001
+            directory = {}
+    local_by_code, local_by_name = _build_local_directory_indexes(directory)
 
     raw_rows: list[dict[str, Any]] = []
     seen_codes: set[str] = set()
@@ -215,6 +536,7 @@ def _load_vip_reminder_rows(*, host_header: str = "", limit: int = 100) -> dict[
                     "status_label": "已提醒" if is_sent else "待提醒",
                     "name": str(item.get("name") or item.get("owner_name") or "").strip(),
                     "vip_level": str(item.get("vip_level") or "").strip(),
+                    "store_code": str(item.get("store_code") or "").strip(),
                     "store_name": str(item.get("store_name") or "").strip(),
                     "region": str(item.get("region") or "").strip(),
                     "series": str(item.get("aftersales_series") or item.get("series") or "").strip(),
@@ -243,6 +565,7 @@ def _load_vip_reminder_rows(*, host_header: str = "", limit: int = 100) -> dict[
                     "status_label": "已提醒",
                     "name": str(entry.get("name") or vip_info.get("name") or "").strip(),
                     "vip_level": str(entry.get("vip_level") or vip_info.get("vip_level") or "").strip(),
+                    "store_code": str(entry.get("store_code") or "").strip(),
                     "store_name": str(entry.get("store_name") or "").strip(),
                     "region": str(entry.get("region") or "").strip(),
                     "series": str(vip_info.get("series") or "").strip(),
@@ -253,14 +576,20 @@ def _load_vip_reminder_rows(*, host_header: str = "", limit: int = 100) -> dict[
                 }
             )
 
-    pending_rows = [r for r in raw_rows if r["status"] == "pending"]
-    sent_rows = [r for r in raw_rows if r["status"] == "sent"]
-    pending_rows.sort(key=lambda r: (r["due_at"] or "9999-99-99", r["vin"]))
-    sent_rows.sort(key=lambda r: r["sent_at"], reverse=True)
-    ordered = (pending_rows + sent_rows)[: max(1, int(limit))]
+    filter_codes = {str(c).strip().upper() for c in store_codes if str(c or "").strip()} if store_codes else None
+    all_vins = [r["vin"] for r in raw_rows if r["vin"]]
+    if filter_codes is None:
+        pending_rows = [r for r in raw_rows if r["status"] == "pending"]
+        sent_rows = [r for r in raw_rows if r["status"] == "sent"]
+        pending_rows.sort(key=lambda r: (r["due_at"] or "9999-99-99", r["vin"]))
+        sent_rows.sort(key=lambda r: r["sent_at"], reverse=True)
+        ordered = (pending_rows + sent_rows)[: max(1, int(limit))]
+        lookup_vins = [r["vin"] for r in ordered if r["vin"]]
+    else:
+        ordered = raw_rows
+        lookup_vins = all_vins
 
-    vins = [r["vin"] for r in ordered if r["vin"]]
-    lookup = _lookup_vehicles_owners(vins=vins, host_header=host_header) if vins else {"by_vin": {}, "by_owner": {}}
+    lookup = _lookup_vehicles_owners(vins=lookup_vins, host_header=host_header) if lookup_vins else {"by_vin": {}, "by_owner": {}}
     by_vin = lookup.get("by_vin") or {}
 
     items: list[dict[str, Any]] = []
@@ -288,8 +617,21 @@ def _load_vip_reminder_rows(*, host_header: str = "", limit: int = 100) -> dict[
             owner_url = str(vinfo.get("owner_url") or "").strip() or _owner_profile_url(
                 owner_id, host_header=host_header
             )
+        raw_sc = str(row.get("store_code") or vinfo.get("store_code") or "").strip()
+        raw_sn = str(row.get("store_name") or vinfo.get("store_name") or "").strip()
+        canon_code, canon_name = _resolve_store_ref(
+            raw_sc,
+            raw_sn,
+            local_by_code=local_by_code,
+            local_by_name=local_by_name,
+        )
+        if filter_codes is not None:
+            raw_sc_u = raw_sc.upper()
+            if canon_code not in filter_codes and raw_sc_u not in filter_codes:
+                continue
+
         owner_name = mask_sensitive_text(archive_name or row["name"])
-        store_name = mask_sensitive_text(row["store_name"] or str(vinfo.get("store_name") or "").strip())
+        store_name = mask_sensitive_text(canon_name or raw_sn)
         items.append(
             {
                 "task_code": row["task_code"],
@@ -301,7 +643,10 @@ def _load_vip_reminder_rows(*, host_header: str = "", limit: int = 100) -> dict[
                 "status": row["status"],
                 "status_label": row["status_label"],
                 "vip_level": mask_sensitive_text(row["vip_level"]),
+                "store_code": canon_code,
                 "store_name": store_name,
+                "store_href": _local_store_href(canon_code),
+                "store_url": _vip_api_store_url(canon_code, host_header=host_header),
                 "region": mask_sensitive_text(row["region"]),
                 "series": mask_sensitive_text(row["series"] or str(vinfo.get("series") or "").strip()),
                 "task_type": mask_sensitive_text(row["task_type"]),
@@ -310,6 +655,19 @@ def _load_vip_reminder_rows(*, host_header: str = "", limit: int = 100) -> dict[
                 "time_display": row["sent_at"] or row["due_at"] or "—",
             }
         )
+
+    if filter_codes is not None:
+        pending_items = [it for it in items if it["status"] == "pending"]
+        sent_items = [it for it in items if it["status"] == "sent"]
+        pending_items.sort(key=lambda r: (r["due_at"] or "9999-99-99", r["vin"]))
+        sent_items.sort(key=lambda r: r["sent_at"], reverse=True)
+        final_items = (pending_items + sent_items)[: max(1, int(limit))]
+        return {
+            "total": len(pending_items) + len(sent_items),
+            "pending_count": len(pending_items),
+            "sent_count": len(sent_items),
+            "items": final_items,
+        }
 
     return {
         "total": len(pending_rows) + len(sent_rows),
@@ -373,17 +731,28 @@ def contacts_page():
     from match_and_notify import load_todo_settings
 
     directory = load_directory()
+    local_by_code, local_by_name = _build_local_directory_indexes(directory)
     store_list = []
     for store in directory.get("stores") or []:
         manager = store.get("service_manager") or {}
         supervisor = store.get("supervisor") or {}
+        raw_code = str(store.get("code") or "").strip()
+        raw_name = str(store.get("name") or "").strip()
+        canon_code, canon_name = _resolve_store_ref(
+            raw_code,
+            raw_name,
+            local_by_code=local_by_code,
+            local_by_name=local_by_name,
+        )
+        eff_code = canon_code or raw_code.upper()
         store_list.append(
             {
-                "code": store.get("code") or "",
-                "name": store.get("name") or "",
-                "region": store.get("region") or "",
-                "supervisor": supervisor.get("name") or "",
-                "manager": manager.get("name") or "",
+                "code": eff_code or raw_code,
+                "store_href": _local_store_href(eff_code),
+                "name": mask_sensitive_text(raw_name or canon_name),
+                "region": mask_sensitive_text(store.get("region") or ""),
+                "supervisor": mask_sensitive_text(supervisor.get("name") or ""),
+                "manager": mask_sensitive_text(manager.get("name") or ""),
                 "manager_ok": bool(manager.get("open_id") or manager.get("phone")),
             }
         )
@@ -398,6 +767,177 @@ def contacts_page():
         can_edit_todo_settings=_can_edit_todo_settings(),
         sync_ok=request.args.get("sync_ok") == "1",
         sync_message=mask_sensitive_text(request.args.get("sync_msg", "")),
+    )
+
+
+@app.route("/stores/<store_code>")
+def store_detail_page(store_code: str):
+    from bitable_sync import load_vip_cache
+    from directory_sync import load_directory
+
+    raw_code = str(store_code or "").strip().upper()
+    host_hdr = _entity_host_header()
+    directory = load_directory()
+    local_by_code, local_by_name = _build_local_directory_indexes(directory)
+
+    detail = _lookup_store_detail(raw_code, host_header=host_hdr)
+    detail_code = str(detail.get("code") or "").strip().upper()
+    canon_code = detail_code or raw_code
+    local_store = local_by_code.get(canon_code) or local_by_code.get(raw_code)
+    if local_store is None and detail.get("name"):
+        local_store = local_by_name.get(str(detail.get("name") or "").strip())
+
+    match_codes = {
+        c
+        for c in (
+            raw_code,
+            canon_code,
+            str((local_store or {}).get("code") or "").strip().upper(),
+            str(detail.get("legacy_code") or "").strip().upper(),
+        )
+        if c
+    }
+
+    reminders = _load_vip_reminder_rows(
+        host_header=host_hdr,
+        limit=500,
+        store_codes=match_codes,
+        directory=directory,
+    )
+
+    try:
+        vip_cache = load_vip_cache() or {}
+    except Exception:  # noqa: BLE001
+        vip_cache = {}
+
+    vip_map = _lookup_store_vip_vehicles(match_codes, vip_cache)
+    reminder_status_by_vin: dict[str, str] = {}
+    for it in reminders.get("items") or []:
+        vin_u = str(it.get("vin") or "").strip().upper()
+        if not vin_u:
+            continue
+        if vin_u not in reminder_status_by_vin or it.get("status") == "pending":
+            reminder_status_by_vin[vin_u] = str(it.get("status") or "sent")
+        if vin_u not in vip_map:
+            vip_map[vin_u] = vip_cache.get(vin_u) or {
+                "vin": vin_u,
+                "name": it.get("owner_name") or "",
+                "vip_level": it.get("vip_level") or "",
+                "customer_category": "",
+                "vip_attrs": "",
+                "series": it.get("series") or "",
+            }
+
+    vip_vins = sorted(vip_map.keys())
+    vip_lookup = _lookup_vehicles_owners(vins=vip_vins, host_header=host_hdr) if vip_vins else {"by_vin": {}, "by_owner": {}}
+    by_vin = vip_lookup.get("by_vin") or {}
+
+    def _vip_level_rank(lv: str) -> int:
+        s = str(lv or "").upper()
+        if "黑金" in s or "S" in s:
+            return 0
+        if "A" in s:
+            return 1
+        if "B" in s:
+            return 2
+        return 3
+
+    vip_customers: list[dict[str, Any]] = []
+    for vin_u, info in vip_map.items():
+        vinfo = by_vin.get(vin_u) if isinstance(by_vin.get(vin_u), dict) else {}
+        vehicle_url = str(vinfo.get("vehicle_url") or "").strip() or _vehicle_profile_url(
+            vin_u, host_header=host_hdr
+        )
+        owner_id = str(
+            vinfo.get("primary_person_id")
+            or vinfo.get("owner_id")
+            or vinfo.get("user_id")
+            or ""
+        ).strip()
+        archive_name = str(
+            vinfo.get("primary_person_name")
+            or vinfo.get("owner_name")
+            or vinfo.get("user_name")
+            or ""
+        ).strip()
+        owner_url = ""
+        if owner_id:
+            owner_url = str(vinfo.get("owner_url") or "").strip() or _owner_profile_url(
+                owner_id, host_header=host_hdr
+            )
+        rem_status = reminder_status_by_vin.get(vin_u, "")
+        vip_customers.append(
+            {
+                "vin": vin_u,
+                "vehicle_url": vehicle_url,
+                "owner_id": owner_id,
+                "owner_name": mask_sensitive_text(archive_name or str(info.get("name") or "").strip()),
+                "owner_url": owner_url,
+                "vip_level": mask_sensitive_text(str(info.get("vip_level") or "").strip()),
+                "customer_category": mask_sensitive_text(str(info.get("customer_category") or "").strip()),
+                "vip_attrs": mask_sensitive_text(str(info.get("vip_attrs") or "").strip()),
+                "series": mask_sensitive_text(str(info.get("series") or vinfo.get("series") or "").strip()),
+                "reminder_status": rem_status,
+            }
+        )
+    vip_customers.sort(key=lambda r: (_vip_level_rank(r["vip_level"]), 0 if r["reminder_status"] == "pending" else 1, r["vin"]))
+
+    store_name = mask_sensitive_text(
+        str(detail.get("name") or (local_store or {}).get("name") or "").strip()
+    )
+    store_region = mask_sensitive_text(
+        str(detail.get("region") or (local_store or {}).get("region") or "").strip()
+    )
+    if not store_name and reminders.get("items"):
+        store_name = str(reminders["items"][0].get("store_name") or "").strip()
+    if not store_region and reminders.get("items"):
+        store_region = str(reminders["items"][0].get("region") or "").strip()
+
+    raw_status = str(
+        detail.get("store_status") or detail.get("status") or (local_store or {}).get("status") or ""
+    ).strip().lower()
+    is_known = bool(detail.get("found") or local_store or reminders.get("total") or vip_customers)
+    if raw_status == "retired":
+        store_status = "retired"
+    elif is_known:
+        store_status = "active"
+    else:
+        store_status = "unknown"
+
+    store_info = {
+        "code": canon_code or raw_code,
+        "name": store_name,
+        "region": store_region,
+        "store_type": mask_sensitive_text(str(detail.get("store_type") or "").strip()),
+        "store_func": mask_sensitive_text(str(detail.get("store_func") or "").strip()),
+        "province": mask_sensitive_text(str(detail.get("province") or (local_store or {}).get("province") or "").strip()),
+        "city": mask_sensitive_text(str(detail.get("city") or (local_store or {}).get("city") or "").strip()),
+        "supervisor_name": mask_sensitive_text(
+            str(((local_store or {}).get("supervisor") or {}).get("name") or detail.get("supervisor_name") or "").strip()
+        ),
+        "service_manager_names": _extract_manager_names(local_store, detail),
+        "status": store_status,
+        "is_known": is_known,
+    }
+    cross_links = _build_store_cross_links(
+        store_info["code"],
+        current_system="vip",
+        host_header=host_hdr,
+    )
+    stats = {
+        "vip_count": len(vip_customers),
+        "pending_count": reminders.get("pending_count", 0),
+        "sent_count": reminders.get("sent_count", 0),
+        "total_reminders": reminders.get("total", 0),
+    }
+
+    return render_template(
+        "store_detail.html",
+        store=store_info,
+        cross_links=cross_links,
+        stats=stats,
+        reminders=reminders,
+        vip_customers=vip_customers,
     )
 
 

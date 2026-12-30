@@ -102,7 +102,13 @@
               {% endif %}
             </td>
             <td>{{ row.vip_level or '—' }}</td>
-            <td>{{ row.store_name or '—' }}</td>
+            <td>
+              {% if row.store_href and row.store_name %}
+                <a class="entity-link" href="{{ row.store_href }}" data-ds-link="off">{{ row.store_name }}</a>
+              {% else %}
+                {{ row.store_name or '—' }}
+              {% endif %}
+            </td>
             <td>{{ row.region or '—' }}</td>
             <td>{{ row.task_type or '—' }}</td>
             <td>{{ row.time_display or '—' }}</td>
@@ -182,7 +188,24 @@ function renderVipReminders(data) {
     }
     tr.appendChild(tdVin);
 
-    ['vip_level', 'store_name', 'region', 'task_type', 'time_display'].forEach(function (k) {
+    var tdLevel = document.createElement('td');
+    tdLevel.textContent = row.vip_level || '—';
+    tr.appendChild(tdLevel);
+
+    var tdStore = document.createElement('td');
+    if (row.store_url && row.store_name) {
+      var aStore = document.createElement('a');
+      aStore.className = 'entity-link';
+      aStore.href = row.store_url;
+      aStore.setAttribute('data-ds-link', 'off');
+      aStore.textContent = row.store_name;
+      tdStore.appendChild(aStore);
+    } else {
+      tdStore.textContent = row.store_name || '—';
+    }
+    tr.appendChild(tdStore);
+
+    ['region', 'task_type', 'time_display'].forEach(function (k) {
       var td = document.createElement('td');
       td.textContent = row[k] || '—';
       tr.appendChild(td);

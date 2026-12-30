@@ -1,0 +1,270 @@
+{% extends "base.html" %}
+{% block title %}{{ store.name or store.code }} — VIP 保养提醒{% endblock %}
+{% block content %}
+<style>
+  .vip-store-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .vip-store-code-pill {
+    display: inline-flex; align-items: center; height: 24px; padding: 0 9px;
+    border-radius: var(--radius-full, 999px);
+    background: var(--color-background-secondary-default, #f3f4f6);
+    border: 1px solid var(--ant-color-split, #e5e5e5);
+    font: 600 12.5px/1 var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    color: var(--color-text-secondary, #525252);
+  }
+  .store-cross-nav {
+    display: flex; align-items: center; gap: 6px; flex-wrap: nowrap;
+    overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch;
+    padding: 6px; margin-bottom: 16px;
+    background: var(--ant-color-bg-container, #fff);
+    border: 1px solid var(--ant-color-split, #e5e5e5);
+    border-radius: var(--radius-xl, 14px);
+  }
+  .store-cross-nav::-webkit-scrollbar { display: none; }
+  .store-cross-link {
+    display: inline-flex; align-items: center; justify-content: center; height: 34px; padding: 0 12px;
+    border-radius: var(--radius-2lg, 10px); white-space: nowrap; flex: none;
+    text-decoration: none; font: var(--type-body-medium);
+    color: var(--color-text-secondary, #525252);
+    transition: background-color 0.16s ease, color 0.16s ease;
+  }
+  @media (hover: hover) {
+    .store-cross-link:hover {
+      background: var(--color-dropdown-item-hover-background, #f5f5f5);
+      color: var(--color-text-primary, #0a0a0a);
+      text-decoration: none;
+    }
+  }
+  .store-cross-link.is-active {
+    background: var(--color-pill-tab-blue-selected-background, #eff6ff);
+    color: var(--color-button-ghost-foreground, #1677ff);
+    font-weight: 600;
+  }
+  .store-cross-link:focus-visible {
+    outline: 2px solid var(--color-button-ghost-foreground, #1677ff);
+    outline-offset: 2px;
+  }
+  .vip-store-meta-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px 18px;
+  }
+  .vip-store-meta-item { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .vip-store-meta-label { font-size: 12.5px; color: var(--color-text-secondary, #737373); }
+  .vip-store-meta-value { font-size: 14px; font-weight: 500; color: var(--color-text-primary, #171717); word-break: break-word; }
+</style>
+
+<header class="ant-page-header" data-ds-back="/contacts" data-ds-back-label="门店联系人">
+  <div class="ant-page-header-heading">
+    <div class="vip-store-title-row">
+      <h1>{{ store.name or store.code }}</h1>
+      <span class="vip-store-code-pill">{{ store.code }}</span>
+      {% if store.status == 'retired' %}
+        <span class="ant-tag ant-tag-error">已退网</span>
+      {% elif not store.is_known %}
+        <span class="ant-tag ant-tag-orange">未收录门店</span>
+      {% endif %}
+      {% if store.store_type %}<span class="ant-tag ant-tag-blue">{{ store.store_type }}</span>{% endif %}
+      {% if store.store_func %}<span class="ant-tag ant-tag-green">{{ store.store_func }}</span>{% endif %}
+    </div>
+  </div>
+  <div class="ant-page-header-actions" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+    <a class="ant-btn ant-btn-sm" href="/contacts"><svg class="ai" aria-hidden="true"><use href="#i-arrow-left"/></svg>门店联系人</a>
+    <a class="ant-btn ant-btn-sm" href="/"><svg class="ai" aria-hidden="true"><use href="#i-dashboard"/></svg>返回仪表盘</a>
+  </div>
+</header>
+
+{% if cross_links %}
+<nav class="store-cross-nav" aria-label="跨系统单店切换">
+  {% for link in cross_links %}
+    <a
+      class="store-cross-link{{ ' is-active' if link.active else '' }}"
+      href="{{ link.url }}"
+      {% if link.active %}aria-current="page"{% endif %}
+      data-ds-link="off"
+    >{{ link.label }}</a>
+  {% endfor %}
+</nav>
+{% endif %}
+
+{% if not store.is_known %}
+<div class="ant-card" style="margin-bottom:16px;">
+  <div class="ant-card-body">
+    <div class="vip-empty">
+      当前门店目录与 VIP 保养数据中未找到编码为 <strong>{{ store.code }}</strong> 的门店记录，可通过上方切换栏查看其他业务系统档案。
+    </div>
+  </div>
+</div>
+{% else %}
+<div class="ant-card" style="margin-bottom:16px;">
+  <div class="ant-card-body">
+    <div class="vip-store-meta-grid">
+      <div class="vip-store-meta-item">
+        <span class="vip-store-meta-label">所属区域</span>
+        <span class="vip-store-meta-value">{{ store.region or '—' }}</span>
+      </div>
+      <div class="vip-store-meta-item">
+        <span class="vip-store-meta-label">省市</span>
+        <span class="vip-store-meta-value">{{ [store.province, store.city] | select | join(' · ') or '—' }}</span>
+      </div>
+      <div class="vip-store-meta-item">
+        <span class="vip-store-meta-label">服务督导</span>
+        <span class="vip-store-meta-value">{{ store.supervisor_name or '未配置' }}</span>
+      </div>
+      <div class="vip-store-meta-item">
+        <span class="vip-store-meta-label">售后负责人</span>
+        <span class="vip-store-meta-value">{{ store.service_manager_names | join('、') if store.service_manager_names else '未配置' }}</span>
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
+
+<div class="grid">
+  <div class="stat">
+    <div class="num">{{ stats.vip_count }}</div>
+    <div class="label">本店 VIP 车辆</div>
+  </div>
+  <div class="stat">
+    <div class="num" style="color:{% if stats.pending_count %}var(--ant-warning-text){% else %}var(--ant-success-text){% endif %};">{{ stats.pending_count }}</div>
+    <div class="label">待提醒保养</div>
+  </div>
+  <div class="stat">
+    <div class="num">{{ stats.sent_count }}</div>
+    <div class="label">已发送提醒</div>
+  </div>
+  <div class="stat">
+    <div class="num">{{ stats.total_reminders }}</div>
+    <div class="label">保养提醒合计</div>
+  </div>
+</div>
+
+<div class="ant-card" style="margin-top:16px;">
+  <div class="ant-card-head">
+    <h2 class="ant-card-head-title">本店 VIP 保养提醒明细</h2>
+    <div class="ant-card-extra">
+      <span class="ant-tag">
+        {% if reminders and reminders.total %}
+          待提醒 {{ reminders.pending_count }} · 已提醒 {{ reminders.sent_count }}
+        {% else %}
+          共 0 条
+        {% endif %}
+      </span>
+    </div>
+  </div>
+  <div class="ant-card-body">
+    {% if reminders and reminders.get('items') %}
+    <div class="vip-table-scroll" role="region" aria-label="本店 VIP 保养提醒明细（可横向滚动）" tabindex="0">
+      <table data-ds-primary>
+        <thead>
+          <tr>
+            <th>状态</th>
+            <th>车主</th>
+            <th>VIN</th>
+            <th>VIP 级别</th>
+            <th>车系</th>
+            <th>任务类型</th>
+            <th>到期 / 提醒时间</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in reminders.get('items') %}
+          <tr>
+            <td>
+              {% if row.status == 'pending' %}
+                <span class="ant-tag ant-tag-orange">待提醒</span>
+              {% else %}
+                <span class="ant-tag ant-tag-green">已提醒</span>
+              {% endif %}
+            </td>
+            <td>
+              {% if row.owner_url and (row.owner_name or row.owner_id) %}
+                <a class="entity-link" href="{{ row.owner_url }}" target="_blank" rel="noopener" data-ds-link="off">{{ row.owner_name or row.owner_id }}</a>
+              {% elif row.owner_name %}
+                {{ row.owner_name }}
+              {% else %}
+                —
+              {% endif %}
+            </td>
+            <td>
+              {% if row.vin and row.vehicle_url %}
+                <a class="entity-link entity-link-vin" href="{{ row.vehicle_url }}" target="_blank" rel="noopener" data-ds-link="off">{{ row.vin }}</a>
+              {% else %}
+                {{ row.vin or '—' }}
+              {% endif %}
+            </td>
+            <td>{{ row.vip_level or '—' }}</td>
+            <td>{{ row.series or '—' }}</td>
+            <td>{{ row.task_type or '—' }}</td>
+            <td>{{ row.time_display or '—' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="vip-empty">本店当前暂无待跟进或已发送的 VIP 保养提醒记录。</div>
+    {% endif %}
+  </div>
+</div>
+
+<div class="ant-card" style="margin-top:16px;">
+  <div class="ant-card-head">
+    <h2 class="ant-card-head-title">本店归属 VIP 客户</h2>
+    <div class="ant-card-extra"><span class="ant-tag">共 {{ vip_customers | length }} 辆</span></div>
+  </div>
+  <div class="ant-card-body">
+    {% if vip_customers %}
+    <div class="vip-table-scroll" role="region" aria-label="本店归属 VIP 客户（可横向滚动）" tabindex="0">
+      <table>
+        <thead>
+          <tr>
+            <th>车主</th>
+            <th>VIN</th>
+            <th>VIP 级别</th>
+            <th>客户类别</th>
+            <th>VIP 属性</th>
+            <th>车系</th>
+            <th>保养提醒状态</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for c in vip_customers %}
+          <tr>
+            <td>
+              {% if c.owner_url and (c.owner_name or c.owner_id) %}
+                <a class="entity-link" href="{{ c.owner_url }}" target="_blank" rel="noopener" data-ds-link="off">{{ c.owner_name or c.owner_id }}</a>
+              {% elif c.owner_name %}
+                {{ c.owner_name }}
+              {% else %}
+                —
+              {% endif %}
+            </td>
+            <td>
+              {% if c.vin and c.vehicle_url %}
+                <a class="entity-link entity-link-vin" href="{{ c.vehicle_url }}" target="_blank" rel="noopener" data-ds-link="off">{{ c.vin }}</a>
+              {% else %}
+                {{ c.vin or '—' }}
+              {% endif %}
+            </td>
+            <td>{{ c.vip_level or '—' }}</td>
+            <td>{{ c.customer_category or '—' }}</td>
+            <td>{{ c.vip_attrs or '—' }}</td>
+            <td>{{ c.series or '—' }}</td>
+            <td>
+              {% if c.reminder_status == 'pending' %}
+                <span class="ant-tag ant-tag-orange">待提醒</span>
+              {% elif c.reminder_status == 'sent' %}
+                <span class="ant-tag ant-tag-green">已提醒</span>
+              {% else %}
+                <span class="ant-tag">暂无任务</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="vip-empty">本店暂未匹配到归属 VIP 客户车辆。</div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
