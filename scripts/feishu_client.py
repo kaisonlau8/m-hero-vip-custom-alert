@@ -9,6 +9,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import quote
 
 import requests
 from dotenv import load_dotenv
@@ -41,13 +42,17 @@ except ImportError:  # pragma: no cover
 
 try:
     from mhero_auth.heroclaw import (
+        build_card_action_blocks as _shared_build_action_blocks,
         ensure_card_action_button as _shared_ensure_card_button,
         ensure_text_action_link as _shared_ensure_text_link,
+        normalize_card_buttons as _shared_normalize_buttons,
         resolve_action_link as _shared_resolve_action_link,
     )
 except ImportError:  # pragma: no cover
+    _shared_build_action_blocks = None  # type: ignore[assignment]
     _shared_ensure_card_button = None  # type: ignore[assignment]
     _shared_ensure_text_link = None  # type: ignore[assignment]
+    _shared_normalize_buttons = None  # type: ignore[assignment]
     _shared_resolve_action_link = None  # type: ignore[assignment]
 
 from privacy_utils import mask_phone, mask_sensitive_text  # noqa: E402
@@ -57,7 +62,117 @@ ensure_beijing_tz()
 
 BASE_URL = "https://open.feishu.cn/open-apis"
 DEFAULT_PUBLIC_BASE_URL = "https://sso-after-sales.m-hero.com"
-DEFAULT_VIP_ACTION_LABEL = "进入 VIP 保养提醒"
+ACTION_LABEL_STORE = "查看本店 VIP 车辆"
+ACTION_LABEL_OVERVIEW = "前往 VIP 概览"
+ACTION_LABEL_SUMMARY = "查看 VIP 保养明细"
+DEFAULT_VIP_ACTION_LABEL = ACTION_LABEL_SUMMARY
+
+
+def _vip_app_base_url() -> str:
+    vip_override = (os.getenv("VIP_PUBLIC_BASE_URL") or "").strip().rstrip("/")
+    if vip_override:
+        if vip_override.endswith("/vip"):
+            return vip_override
+        return f"{vip_override}/vip"
+    root = (
+        os.getenv("MHERO_PUBLIC_BASE_URL")
+        or os.getenv("PUBLIC_BASE_URL")
+        or DEFAULT_PUBLIC_BASE_URL
+    ).strip().rstrip("/") or DEFAULT_PUBLIC_BASE_URL
+    if root.endswith("/vip"):
+        return root
+    return f"{root}/vip"
+
+
+def _normalize_buttons(buttons: list[dict] | None) -> list[dict[str, str]]:
+    if not buttons:
+        return []
+    if _shared_normalize_buttons is not None:
+        return _shared_normalize_buttons(buttons)
+    out: list[dict[str, str]] = []
+    for item in buttons:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or "").strip()
+        if not url.startswith(("http://", "https://")):
+            continue
+        label = str(item.get("label") or item.get("text") or "查看详情").strip() or "查看详情"
+        raw_type = str(item.get("type") or "default").strip().lower()
+        btn_type = "danger" if raw_type in ("danger", "red") else ("primary" if raw_type == "primary" else "default")
+        out.append({"label": label, "url": url, "type": btn_type})
+    return out
+
+
+def _make_url_button(label: str, url: str, btn_type: str = "primary") -> dict:
+    return {
+        "tag": "button",
+        "text": {"tag": "plain_text", "content": label},
+        "type": btn_type,
+        "url": url,
+        "multi_url": {
+            "url": url,
+            "pc_url": url,
+            "android_url": url,
+            "ios_url": url,
+        },
+    }
+
+
+def _apply_card_buttons(card: dict, buttons: list[dict] | None) -> dict:
+    out = copy.deepcopy(card) if isinstance(card, dict) else {}
+    norm = _normalize_buttons(buttons)
+    if not norm:
+        return out
+    elems = out.get("elements")
+    if not isinstance(elems, list):
+        elems = []
+        out["elements"] = elems
+    if any(isinstance(el, dict) and el.get("tag") in ("action", "button") for el in elems):
+        return out
+    if _shared_build_action_blocks is not None:
+        blocks = _shared_build_action_blocks(norm, max_per_row=3)
+    else:
+        blocks = [
+            {
+                "tag": "action",
+                "actions": [_make_url_button(b["label"], b["url"], b["type"]) for b in norm],
+            }
+        ]
+    insert_idx = len(elems) - 1 if (elems and isinstance(elems[-1], dict) and elems[-1].get("tag") == "note") else len(elems)
+    for offset, block in enumerate(blocks):
+        elems.insert(insert_idx + offset, block)
+    return out
+
+
+def vip_card_buttons(
+    *,
+    store_code: str = "",
+    summary_only: bool = False,
+    action_url: str = "",
+    action_label: str = "",
+) -> list[dict[str, str]]:
+    """构造 VIP 保养提醒 HeroClaw 交互卡片按钮列表。
+
+    - 单店 VIP 卡片（有 store_code 且非汇总）：[查看本店 VIP 车辆](primary) + [前往 VIP 概览](default)
+    - 汇总 / 无门店编码 / 守护通知：[查看 VIP 保养明细](primary)
+    """
+    base = _vip_app_base_url()
+    clean_code = str(store_code or "").strip().upper()
+    if clean_code and not summary_only:
+        store_url = f"{base}/stores/{quote(clean_code, safe='')}"
+        primary_label = str(action_label or "").strip() or ACTION_LABEL_STORE
+        return [
+            {"label": primary_label, "url": store_url, "type": "primary"},
+            {"label": ACTION_LABEL_OVERVIEW, "url": f"{base}/", "type": "default"},
+        ]
+    vip_override = (os.getenv("VIP_PUBLIC_BASE_URL") or "").strip()
+    summary_url = (
+        str(action_url or "").strip()
+        or vip_override
+        or f"{base}/"
+    )
+    summary_label = str(action_label or "").strip() or ACTION_LABEL_SUMMARY
+    return [{"label": summary_label, "url": summary_url, "type": "primary"}]
 
 
 def vip_action_link(
@@ -65,9 +180,12 @@ def vip_action_link(
     *,
     action_url: str = "",
     action_label: str = "",
+    store_code: str = "",
 ) -> tuple[str, str]:
     """解析 VIP 保养提醒业务页面深链接与按钮文案（兼容 MHERO_PUBLIC_BASE_URL 与 VIP_PUBLIC_BASE_URL）。"""
-    eff_label = str(action_label or "").strip() or DEFAULT_VIP_ACTION_LABEL
+    clean_code = str(store_code or "").strip().upper()
+    default_label = ACTION_LABEL_STORE if clean_code else ACTION_LABEL_SUMMARY
+    eff_label = str(action_label or "").strip() or default_label
     explicit_url = str(action_url or "").strip()
     if explicit_url:
         if explicit_url.startswith(("http://", "https://")):
@@ -79,25 +197,15 @@ def vip_action_link(
         ).strip().rstrip("/") or DEFAULT_PUBLIC_BASE_URL
         return f"{root}/{explicit_url.lstrip('/')}", eff_label
 
+    base = _vip_app_base_url()
+    if clean_code:
+        return f"{base}/stores/{quote(clean_code, safe='')}", eff_label
+
     vip_override = (os.getenv("VIP_PUBLIC_BASE_URL") or "").strip()
     if vip_override:
         return vip_override, eff_label
 
-    root_override = (
-        os.getenv("MHERO_PUBLIC_BASE_URL")
-        or os.getenv("PUBLIC_BASE_URL")
-        or DEFAULT_PUBLIC_BASE_URL
-    ).strip().rstrip("/") or DEFAULT_PUBLIC_BASE_URL
-    if root_override.endswith("/vip"):
-        root_override = root_override[: -len("/vip")]
-    if _shared_resolve_action_link is not None:
-        return _shared_resolve_action_link(
-            "vip",
-            str(event_type or "").strip(),
-            action_label=eff_label,
-            base_url=root_override,
-        )
-    return f"{root_override}/vip/", eff_label
+    return f"{base}/", eff_label
 
 
 def ensure_text_action_link(text: str, action_url: str, action_label: str = DEFAULT_VIP_ACTION_LABEL) -> str:
@@ -286,15 +394,26 @@ def send_card_message(
     action_url: str = "",
     action_label: str = "",
     event_type: str = "",
+    buttons: list[dict] | None = None,
 ) -> dict | None:
     meta = _ctx_meta()
     eff_event = str(event_type or meta.get("event_type") or "").strip()
+    eff_store_code = str(meta.get("store_code") or "").strip().upper()
+    eff_buttons = _normalize_buttons(buttons if buttons is not None else meta.get("buttons"))
+    if not eff_buttons:
+        eff_buttons = vip_card_buttons(
+            store_code=eff_store_code,
+            summary_only=(eff_event == "service_health_alert"),
+            action_url=str(action_url or meta.get("action_url") or ""),
+            action_label=str(action_label or meta.get("action_label") or ""),
+        )
     eff_url, eff_label = vip_action_link(
         eff_event,
-        action_url=str(action_url or meta.get("action_url") or ""),
-        action_label=str(action_label or meta.get("action_label") or ""),
+        store_code="" if eff_event == "service_health_alert" else eff_store_code,
+        action_url=str(action_url or meta.get("action_url") or (eff_buttons[0]["url"] if eff_buttons else "")),
+        action_label=str(action_label or meta.get("action_label") or (eff_buttons[0]["label"] if eff_buttons else "")),
     )
-    eff_card = ensure_card_action_button(card, eff_url, eff_label)
+    eff_card = _apply_card_buttons(card, eff_buttons)
     if HeroClawClient is not None and is_heroclaw_enabled():
         try:
             res = HeroClawClient("vip").send_card(
@@ -305,10 +424,11 @@ def send_card_message(
                 event_type=eff_event,
                 action_url=eff_url,
                 action_label=eff_label,
+                buttons=eff_buttons,
                 recipient_name=_resolved_recipient_name(open_id, meta),
                 recipient_role=str(meta.get("recipient_role") or ""),
                 region=str(meta.get("region") or ""),
-                store_code=str(meta.get("store_code") or ""),
+                store_code=eff_store_code,
                 store_name=str(meta.get("store_name") or ""),
                 biz_key=str(meta.get("biz_key") or ""),
             )
@@ -326,13 +446,24 @@ def send_text_message(
     action_url: str = "",
     action_label: str = "",
     event_type: str = "",
+    buttons: list[dict] | None = None,
 ) -> dict | None:
     meta = _ctx_meta()
     eff_event = str(event_type or meta.get("event_type") or "").strip()
+    eff_store_code = str(meta.get("store_code") or "").strip().upper()
+    eff_buttons = _normalize_buttons(buttons if buttons is not None else meta.get("buttons"))
+    if not eff_buttons:
+        eff_buttons = vip_card_buttons(
+            store_code=eff_store_code,
+            summary_only=(eff_event == "service_health_alert"),
+            action_url=str(action_url or meta.get("action_url") or ""),
+            action_label=str(action_label or meta.get("action_label") or ""),
+        )
     eff_url, eff_label = vip_action_link(
         eff_event,
-        action_url=str(action_url or meta.get("action_url") or ""),
-        action_label=str(action_label or meta.get("action_label") or ""),
+        store_code="" if eff_event == "service_health_alert" else eff_store_code,
+        action_url=str(action_url or meta.get("action_url") or (eff_buttons[0]["url"] if eff_buttons else "")),
+        action_label=str(action_label or meta.get("action_label") or (eff_buttons[0]["label"] if eff_buttons else "")),
     )
     eff_text = ensure_text_action_link(mask_sensitive_text(text), eff_url, eff_label)
     if HeroClawClient is not None and is_heroclaw_enabled():
@@ -345,10 +476,11 @@ def send_text_message(
                 event_type=eff_event,
                 action_url=eff_url,
                 action_label=eff_label,
+                buttons=eff_buttons,
                 recipient_name=_resolved_recipient_name(open_id, meta),
                 recipient_role=str(meta.get("recipient_role") or "admin"),
                 region=str(meta.get("region") or ""),
-                store_code=str(meta.get("store_code") or ""),
+                store_code=eff_store_code,
                 store_name=str(meta.get("store_name") or ""),
                 biz_key=str(meta.get("biz_key") or ""),
             )
@@ -444,12 +576,18 @@ def build_vip_alert_card(
     confirmed_at: str = "",
     action_url: str = "",
     action_label: str = "",
+    buttons: list[dict] | None = None,
 ) -> dict:
-    """构建 VIP 保养提醒卡片。督导角色带「已提醒门店」按钮，所有角色均附带进入 VIP 保养提醒直达按钮。"""
-    eff_url, eff_label = vip_action_link(
-        "vip_task_matched",
-        action_url=action_url,
-        action_label=action_label,
+    """构建 VIP 保养提醒卡片：单店附 [查看本店 VIP 车辆]+[前往 VIP 概览]，汇总附 [查看 VIP 保养明细]。"""
+    eff_store_code = str(payload.get("store_code") or "").strip().upper()
+    eff_buttons = (
+        _normalize_buttons(buttons)
+        if buttons is not None
+        else vip_card_buttons(
+            store_code=eff_store_code,
+            action_url=action_url,
+            action_label=action_label,
+        )
     )
     lines = _card_body_lines(payload)
     elements: list[dict] = [
@@ -468,31 +606,38 @@ def build_vip_alert_card(
                 },
             }
         )
-        elements.append(
-            {
-                "tag": "action",
-                "actions": [
-                    {
-                        "tag": "button",
-                        "text": {"tag": "plain_text", "content": eff_label},
-                        "type": "primary",
-                        "url": eff_url,
-                    }
-                ],
-            }
-        )
+        if eff_buttons:
+            elements.append(
+                {
+                    "tag": "action",
+                    "actions": [
+                        _make_url_button(b["label"], b["url"], b["type"])
+                        for b in eff_buttons
+                    ],
+                }
+            )
         elements.append(
             {
                 "tag": "note",
                 "elements": [
                     {
                         "tag": "plain_text",
-                        "content": "闭环已确认 · HeroClaw",
+                        "content": "闭环已确认 · 猛士售后智能管理 · HeroClaw",
                     }
                 ],
             }
         )
     elif is_supervisor and tracking_record_id:
+        cb_val = {
+            "action": "store_reminded",
+            "record_id": str(tracking_record_id),
+            "task_code": str(payload.get("task_code") or ""),
+            "vin": str(payload.get("vin") or ""),
+            "name": str(payload.get("name") or ""),
+            "store_code": eff_store_code,
+            "store_name": str(payload.get("store_name") or ""),
+            "region": str(payload.get("region") or ""),
+        }
         elements.append(
             {
                 "tag": "div",
@@ -502,80 +647,52 @@ def build_vip_alert_card(
                 },
             }
         )
-        elements.append(
+        sup_actions: list[dict] = [
             {
-                "tag": "action",
-                "actions": [
+                "tag": "button",
+                "text": {"tag": "plain_text", "content": "已提醒门店"},
+                "type": "primary",
+                "value": cb_val,
+                "behaviors": [
                     {
-                        "tag": "button",
-                        "text": {"tag": "plain_text", "content": "已提醒门店"},
-                        "type": "primary",
-                        "value": {
-                            "action": "store_reminded",
-                            "record_id": str(tracking_record_id),
-                            "task_code": str(payload.get("task_code") or ""),
-                            "vin": str(payload.get("vin") or ""),
-                            "name": str(payload.get("name") or ""),
-                            "store_name": str(payload.get("store_name") or ""),
-                            "region": str(payload.get("region") or ""),
-                        },
-                        # 新版卡片交互也认 behaviors.callback
-                        "behaviors": [
-                            {
-                                "type": "callback",
-                                "value": {
-                                    "action": "store_reminded",
-                                    "record_id": str(tracking_record_id),
-                                    "task_code": str(payload.get("task_code") or ""),
-                                    "vin": str(payload.get("vin") or ""),
-                                    "name": str(payload.get("name") or ""),
-                                    "store_name": str(payload.get("store_name") or ""),
-                                    "region": str(payload.get("region") or ""),
-                                },
-                            }
-                        ],
-                    },
-                    {
-                        "tag": "button",
-                        "text": {"tag": "plain_text", "content": eff_label},
-                        "type": "default",
-                        "url": eff_url,
-                    },
+                        "type": "callback",
+                        "value": cb_val,
+                    }
                 ],
             }
-        )
+        ]
+        for b in eff_buttons:
+            sup_actions.append(_make_url_button(b["label"], b["url"], "default"))
+        elements.append({"tag": "action", "actions": sup_actions})
         elements.append(
             {
                 "tag": "note",
                 "elements": [
                     {
                         "tag": "plain_text",
-                        "content": "同一任务编码仅提醒一次 · 督导闭环 · HeroClaw",
+                        "content": "同一任务编码仅提醒一次 · 督导闭环 · 猛士售后智能管理 · HeroClaw",
                     }
                 ],
             }
         )
     else:
-        elements.append(
-            {
-                "tag": "action",
-                "actions": [
-                    {
-                        "tag": "button",
-                        "text": {"tag": "plain_text", "content": eff_label},
-                        "type": "primary",
-                        "url": eff_url,
-                    }
-                ],
-            }
-        )
+        if eff_buttons:
+            elements.append(
+                {
+                    "tag": "action",
+                    "actions": [
+                        _make_url_button(b["label"], b["url"], b["type"])
+                        for b in eff_buttons
+                    ],
+                }
+            )
         elements.append(
             {
                 "tag": "note",
                 "elements": [
                     {
                         "tag": "plain_text",
-                        "content": "同一任务编码仅提醒一次 · HeroClaw",
+                        "content": "同一任务编码仅提醒一次 · 猛士售后智能管理 · HeroClaw",
                     }
                 ],
             }

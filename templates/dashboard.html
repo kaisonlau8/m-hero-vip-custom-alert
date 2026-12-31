@@ -41,19 +41,9 @@
 {% endif %}
 
 <div class="ant-card">
-  <div class="ant-card-head"><h2 class="ant-card-head-title">{{ 'VIP 任务' if nav_perms.can_write_global else '任务运行状态' }}</h2><div class="ant-card-extra"><span class="ant-card-head-sub">每日 00:00 更新名单 · 09:00 自动匹配并发送提醒</span></div></div>
+  <div class="ant-card-head"><h2 class="ant-card-head-title">自动运行状态</h2><div class="ant-card-extra"><span class="ant-card-head-sub">每日 00:00 自动更新名单 · 09:00 自动匹配并发送提醒</span></div></div>
   <div class="ant-card-body">
-  {% if nav_perms.can_write_global %}
-  <div class="ant-flex">
-    <button class="ant-btn" id="btn-vip-sync" type="button" onclick="vipSync(this)"><svg class="ai" aria-hidden="true"><use href="#i-reload"/></svg>更新名单</button>
-    <button class="ant-btn" id="btn-vip-crawl" type="button" onclick="vipCrawl(this)"><svg class="ai" aria-hidden="true"><use href="#i-cloud-download"/></svg>更新保养数据</button>
-    <button class="ant-btn ant-btn-primary" id="btn-vip-pipeline" type="button" onclick="vipPipeline(false, this)"><svg class="ai" aria-hidden="true"><use href="#i-play-circle"/></svg>匹配并发送提醒</button>
-    <button class="ant-btn" id="btn-vip-dry" type="button" onclick="vipPipeline(true, this)"><svg class="ai" aria-hidden="true"><use href="#i-eye"/></svg>使用当前数据试算</button>
-    <button class="ant-btn" id="btn-sched-start" type="button" onclick="schedStart(this)"><svg class="ai" aria-hidden="true"><use href="#i-clock-circle"/></svg>启动定时等候</button>
-    <button class="ant-btn" id="btn-sched-stop" type="button" onclick="schedStop(this)"><svg class="ai" aria-hidden="true"><use href="#i-stop"/></svg>停止定时</button>
-  </div>
-  {% endif %}
-  <p class="muted {{ 'ant-mt-3' if nav_perms.can_write_global else '' }}" id="vip-detail" data-af-placeholder-spin="sm" data-ds-skeleton>加载中…</p>
+  <p class="muted" id="vip-detail" data-af-placeholder-spin="sm" data-ds-skeleton>加载中…</p>
   </div>
 </div>
 
@@ -177,8 +167,6 @@
 
 <script>
 var VIP_CAN_VIEW_DETAILS = {{ 'true' if nav_perms.can_view_details else 'false' }};
-var VIP_ACTION_IDS = ['btn-vip-sync', 'btn-vip-crawl', 'btn-vip-pipeline', 'btn-vip-dry'];
-var vipActionPending = false;
 var vipLoaded = false;
 var loadErrorShown = false;
 var prevTaskRunning = false;
@@ -287,25 +275,18 @@ function setVipDetail(text, busy) {
   if (!detail) return;
   detail.setAttribute('data-af-spin-done', '1');
   detail.replaceChildren();
-  if (busy) {
+  if (busy && window.AntFeedback && typeof AntFeedback.createSpin === 'function') {
     detail.appendChild(AntFeedback.createSpin('sm'));
     detail.appendChild(document.createTextNode(' '));
   }
   detail.appendChild(document.createTextNode(text || ''));
 }
 
-function setVipActionsLocked(locked) {
-  VIP_ACTION_IDS.forEach(function (id) {
-    var el = document.getElementById(id);
-    if (!el || el.classList.contains('ant-btn-loading')) return;
-    el.disabled = !!locked;
-  });
-}
-
 function noteLoadError() {
   if (loadErrorShown) return;
   loadErrorShown = true;
-  AntFeedback.message.error('页面状态加载失败');
+  if (window.MheroFeedback) MheroFeedback.toast('页面状态加载失败', 'error');
+  else if (window.AntFeedback) AntFeedback.message.error('页面状态加载失败');
 }
 
 function refreshVipStatus() {
@@ -333,7 +314,6 @@ function refreshVipStatus() {
     if (d.sync_state && d.sync_state.synced_at) parts.push('名单更新 ' + d.sync_state.synced_at);
     if (d.last_error) parts.push('错误: ' + d.last_error);
     setVipDetail(parts.join(' · '), !!d.task_running);
-    if (!vipActionPending) setVipActionsLocked(!!d.task_running);
     if (prevTaskRunning && !d.task_running) {
       refreshVipReminders();
     }
@@ -345,79 +325,12 @@ function refreshVipStatus() {
       setCount('vip-count', '—');
       setCount('sent-count', '—');
       setVipDetail('状态加载失败', false);
-      setVipActionsLocked(false);
     }
     return null;
   });
 }
 
-function readJson(r) {
-  return r.json().then(function (d) { return { ok: r.ok, d: d || {} }; });
-}
-
-function vipPost(btn, url, body) {
-  if (vipActionPending || (btn && btn.classList.contains('ant-btn-loading'))) return;
-  vipActionPending = true;
-  AntFeedback.setButtonLoading(btn, true);
-  setVipActionsLocked(true);
-  fetch(url, {
-    method: 'POST',
-    headers: body ? {'Content-Type': 'application/json'} : undefined,
-    body: body ? JSON.stringify(body) : undefined
-  }).then(readJson).then(function (res) {
-    var d = res.d;
-    if (res.ok && d.ok !== false && !d.error) {
-      AntFeedback.notification.success({
-        title: d.message || '已开始',
-        description: '任务在后台执行，页面状态会自动刷新。'
-      });
-    } else {
-      AntFeedback.notification.warning({
-        title: '未能开始',
-        description: d.error || d.message || '请稍后重试。'
-      });
-    }
-  }).catch(function () {
-    AntFeedback.notification.error({ title: '请求失败', description: '网络异常，请稍后重试。' });
-  }).finally(function () {
-    vipActionPending = false;
-    AntFeedback.setButtonLoading(btn, false);
-    setVipActionsLocked(true);
-    refreshVipStatus();
-  });
-}
-
-function vipSync(btn) {
-  vipPost(btn, '/api/vip/sync');
-}
-
-function vipCrawl(btn) {
-  vipPost(btn, '/api/vip/crawl');
-}
-
-function vipPipeline(dryRun, btn) {
-  vipPost(btn, '/api/vip/pipeline', {skip_crawl: !!dryRun, dry_run: !!dryRun});
-}
-
-function schedCall(btn, url) {
-  if (btn && btn.classList.contains('ant-btn-loading')) return;
-  AntFeedback.setButtonLoading(btn, true);
-  fetch(url, {method: 'POST'}).then(readJson).then(function (res) {
-    var text = res.d.message || res.d.error || '';
-    if (res.ok && !res.d.error) AntFeedback.message.success(text || '已更新定时');
-    else AntFeedback.message.error(text || '定时操作失败');
-    refreshVipStatus();
-  }).catch(function () {
-    AntFeedback.message.error('网络异常，请稍后重试');
-  }).finally(function () {
-    AntFeedback.setButtonLoading(btn, false);
-  });
-}
-
-function schedStart(btn) { schedCall(btn, '/api/vip/scheduler/start'); }
-function schedStop(btn) { schedCall(btn, '/api/vip/scheduler/stop'); }
-
-AntFeedback.mount(document);
+if (window.AntFeedback && typeof AntFeedback.mount === 'function') AntFeedback.mount(document);
 refreshVipStatus();
 setInterval(refreshVipStatus, 5000);
 </script>

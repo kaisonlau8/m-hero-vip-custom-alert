@@ -36,26 +36,8 @@
 </header>
 
 {% if sync_message %}
-<div hidden data-af-toast="{{ 'success' if sync_ok else 'error' }}" data-af-toast-mode="{{ 'message' if sync_ok else 'notification' }}" data-af-toast-title="操作失败" data-af-toast-text="{{ sync_message }}"></div>
-<div class="ant-alert {{ 'ant-alert-success' if sync_ok else 'ant-alert-error' }}">
-  <span class="ant-alert-icon"><svg class="ai" aria-hidden="true"><use href="{{ '#i-check-circle' if sync_ok else '#i-close-circle' }}"/></svg></span>
+<div class="ant-alert {{ 'ant-alert-success' if sync_ok else 'ant-alert-error' }} ant-alert-toast-auto" data-ds-toast-auto="{{ 'success' if sync_ok else 'error' }}" data-ds-toast-type="{{ 'success' if sync_ok else 'error' }}">
   <div class="ant-alert-content">{{ sync_message }}</div>
-</div>
-{% endif %}
-
-{% if nav_perms.can_write_global %}
-<div class="ant-card">
-  <div class="ant-card-head">
-    <h2 class="ant-card-head-title">从「猛士联络人」同步</h2>
-    {% if sync_state.synced_at %}
-    <span class="ant-card-head-sub">最近同步：{{ sync_state.synced_at }} · {{ sync_state.store_count or 0 }} 家门店 · {{ sync_state.region_count or 0 }} 个区域</span>
-    {% endif %}
-  </div>
-  <div class="ant-card-body">
-  <form method="post" action="/contacts/sync" data-af-submit>
-    <button type="submit" class="ant-btn ant-btn-primary"><svg class="ai" aria-hidden="true"><use href="#i-reload"/></svg>立即同步</button>
-  </form>
-  </div>
 </div>
 {% endif %}
 
@@ -361,7 +343,8 @@
       if (!resp.ok || !data.ok) throw new Error(data.error || '保存失败');
       renderRows(data.items || []);
       closeModal();
-      if (window.AntFeedback) AntFeedback.message.success('已保存全国收件人');
+      if (window.MheroFeedback) MheroFeedback.toast('已保存全国收件人', 'success');
+      else if (window.AntFeedback) AntFeedback.message.success('已保存全国收件人');
     } catch (err) {
       showErr(err.message || '保存失败');
     }
@@ -380,10 +363,12 @@
       if (!resp.ok || !data.ok) throw new Error(data.error || '删除失败');
       renderRows(data.items || []);
       closeDelModal();
-      if (window.AntFeedback) AntFeedback.message.success('已删除全国收件人');
+      if (window.MheroFeedback) MheroFeedback.toast('已删除全国收件人', 'success');
+      else if (window.AntFeedback) AntFeedback.message.success('已删除全国收件人');
     } catch (err) {
       closeDelModal();
-      if (window.AntFeedback) AntFeedback.message.error(err.message || '删除失败');
+      if (window.MheroFeedback) MheroFeedback.toast(err.message || '删除失败', 'error');
+      else if (window.AntFeedback) AntFeedback.message.error(err.message || '删除失败');
     }
   });
 })();

@@ -44,24 +44,55 @@ def test_dashboard_uses_clean_business_copy_without_dms_browser_controls(monkeyp
         "JSON",
         "SQLite",
         "（系统自动同步）",
+        "猛士服务运营",
+        "btn-vip-sync",
+        "btn-vip-crawl",
+        "btn-vip-pipeline",
+        "btn-vip-dry",
+        "btn-sched-start",
+        "btn-sched-stop",
+        "vipSync(",
+        "vipCrawl(",
+        "vipPipeline(",
+        "schedStart(",
+        "schedStop(",
+        "更新保养数据",
+        "使用当前数据试算",
+        "启动定时等候",
+        "停止定时",
+        "<button",
         "▼",
         "▾",
     ):
         assert forbidden not in visible
 
     assert "VIP 保养提醒" in visible
+    assert "自动运行状态" in visible
     assert "保养数据状态" in visible
     assert "保养任务数" in visible
     assert "VIP 客户数" in visible
-    assert 'href="#i-eye"' in visible
+    assert "猛士售后智能管理" in html
+    assert "window.MheroFeedback" in html
     for forbidden_sym in ("→", "⚠️", "🚨", "🔴"):
         assert forbidden_sym not in visible
+
+    # 全部手动触发 / 手动同步接口均已下线（后台定时自动调度保持运行）
+    for removed_ep in (
+        "/contacts/sync",
+        "/api/vip/sync",
+        "/api/vip/crawl",
+        "/api/vip/pipeline",
+        "/api/vip/scheduler/start",
+        "/api/vip/scheduler/stop",
+    ):
+        assert client.post(removed_ep, json={}).status_code == 404
 
     contacts_html = client.get("/contacts").get_data(as_text=True)
     contacts_visible = contacts_html.split("<body", 1)[1].split("<script>", 1)[0]
     for forbidden in (
         "▼", "▾", "→", "⚠️", "🚨", "🔴", "Playwright", "Chromium", "SQLite", "JSON",
         "vip-todo-settings-form", 'action="/contacts/todo-settings"',
+        'action="/contacts/sync"', "立即同步", "从「猛士联络人」同步", "猛士服务运营",
         "<th>手机号</th>", "不选客户级别则接收全部级别", "适用客户级别、飞书通知", "onsubmit=\"return confirm",
     ):
         assert forbidden not in contacts_visible
@@ -71,8 +102,17 @@ def test_dashboard_uses_clean_business_copy_without_dms_browser_controls(monkeyp
     assert 'id="vip-nat-modal"' in contacts_visible
     assert 'id="vip-nat-del-modal"' in contacts_visible
 
+    # 操作反馈横幅采用零占位浮层 Toast，不挤压正文流
+    contacts_msg_html = client.get("/contacts?sync_ok=1&sync_msg=已保存全国收件人").get_data(as_text=True)
+    assert "ant-alert-toast-auto" in contacts_msg_html
+    assert "data-ds-toast-auto" in contacts_msg_html
+
     base_html = (web_console.PLUGIN_ROOT / "templates" / "base.html").read_text(encoding="utf-8")
     ds_css = (web_console.PLUGIN_ROOT / "ds" / "antd-lite.css").read_text(encoding="utf-8")
+    assert ".ant-alert-toast-auto" in ds_css
+    assert "猛士售后智能管理" in base_html
+    assert "猛士服务运营" not in base_html
+    assert "ds_feedback_css()" not in base_html
     assert "--ds-page-max: 1360px;" in ds_css
     assert "--ds-page-pad: 24px;" in ds_css
     assert "--ant-header-height: 56px;" in ds_css

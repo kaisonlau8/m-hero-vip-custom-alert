@@ -33,6 +33,7 @@ from feishu_client import (  # noqa: E402
     send_card_message,
     send_text_message,
     vip_action_link,
+    vip_card_buttons,
 )
 from import_excel import import_maintenance_reminder_xlsx  # noqa: E402
 from privacy_utils import mask_sensitive_text  # noqa: E402
@@ -388,7 +389,10 @@ def _upsert_vip_todo(
     code = str(item.get("task_code") or "").strip()
     payload = build_vip_todo_payload(item, role=role)
     dedup_key = f"test:{code}:{open_id}" if test_mode else f"{code}:{open_id}"
-    action_url, action_label = vip_action_link("vip_task_matched")
+    action_url, action_label = vip_action_link(
+        "vip_task_matched",
+        store_code=str(item.get("store_code") or "").strip().upper(),
+    )
     desc_with_link = ensure_text_action_link(payload["description"], action_url, action_label)
     try:
         res = todo_client.upsert_todo(
@@ -621,8 +625,11 @@ def _render_vip_rule_message(
     tracking_record_id: str = "",
     dry_run: bool = False,
 ) -> tuple[dict[str, Any], bool, str]:
-    """根据通知管理规则渲染 VIP 卡片或纯文本内容（均附带直达页面按钮/链接）。"""
-    action_url, action_label = vip_action_link("vip_task_matched")
+    """根据通知管理规则渲染 VIP 卡片或纯文本内容（均附带单店/概览交互按钮或链接）。"""
+    item_store_code = str(item.get("store_code") or "").strip().upper()
+    item_buttons = vip_card_buttons(store_code=item_store_code)
+    action_url = item_buttons[0]["url"]
+    action_label = item_buttons[0]["label"]
     card = build_vip_alert_card(
         item,
         role=role,
@@ -633,8 +640,7 @@ def _render_vip_rule_message(
         )
         if is_supervisor_role(role)
         else "",
-        action_url=action_url,
-        action_label=action_label,
+        buttons=item_buttons,
     )
     use_text_msg = False
     text_msg = ""
@@ -772,9 +778,12 @@ def notify_matches(
             }
         ]
 
-    vip_action_url, vip_action_label = vip_action_link("vip_task_matched")
     for raw_item in matches:
         item = apply_store_groups_to_task(raw_item)
+        item_store_code = str(item.get("store_code") or "").strip().upper()
+        item_buttons = vip_card_buttons(store_code=item_store_code)
+        vip_action_url = item_buttons[0]["url"]
+        vip_action_label = item_buttons[0]["label"]
         code = item["task_code"]
         already_sent = code in already
 
@@ -969,10 +978,11 @@ def notify_matches(
                 event_type="vip_task_matched",
                 action_url=vip_action_url,
                 action_label=vip_action_label,
+                buttons=item_buttons,
                 recipient_name=rname,
                 recipient_role=role,
                 region=str(item.get("region") or ""),
-                store_code=str(item.get("store_code") or ""),
+                store_code=item_store_code,
                 store_name=str(item.get("store_name") or ""),
                 biz_key=code,
             ):
@@ -1110,10 +1120,11 @@ def notify_matches(
                     event_type="vip_task_matched",
                     action_url=vip_action_url,
                     action_label=vip_action_label,
+                    buttons=item_buttons,
                     recipient_name=rname,
                     recipient_role=rec_role,
                     region=str(item.get("region") or ""),
-                    store_code=str(item.get("store_code") or ""),
+                    store_code=item_store_code,
                     store_name=str(item.get("store_name") or ""),
                     biz_key=code,
                 ):
@@ -1222,10 +1233,11 @@ def notify_matches(
                             event_type="vip_task_matched",
                             action_url=vip_action_url,
                             action_label=vip_action_label,
+                            buttons=item_buttons,
                             recipient_name=mgr_name,
                             recipient_role="store",
                             region=str(item.get("region") or ""),
-                            store_code=str(item.get("store_code") or ""),
+                            store_code=item_store_code,
                             store_name=str(item.get("store_name") or ""),
                             biz_key=code,
                         ):
@@ -1275,10 +1287,11 @@ def notify_matches(
                     event_type="vip_task_matched",
                     action_url=vip_action_url,
                     action_label=vip_action_label,
+                    buttons=item_buttons,
                     recipient_name=mgr_name,
                     recipient_role="store",
                     region=str(item.get("region") or ""),
-                    store_code=str(item.get("store_code") or ""),
+                    store_code=item_store_code,
                     store_name=str(item.get("store_name") or ""),
                     biz_key=code,
                 ):

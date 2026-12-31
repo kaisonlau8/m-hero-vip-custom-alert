@@ -97,11 +97,6 @@ _mhero_auth_init(
         "/api/contacts/national",
         "/api/contacts/national/*",
         "/contacts/national/*",
-        "/contacts/sync",
-        "/api/vip/sync",
-        "/api/vip/crawl",
-        "/api/vip/pipeline",
-        "/api/vip/scheduler/*",
     ],
     public_paths=["/feishu/card"],
     public_get_paths=["/healthz", "/ds/brand/*", "/favicon.ico"],
@@ -1218,21 +1213,6 @@ def api_todo_settings():
     return jsonify({"ok": True, **saved})
 
 
-@app.route("/contacts/sync", methods=["POST"])
-def contacts_sync():
-    denied = _require_todo_admin(as_json=False)
-    if denied is not None:
-        return denied
-    from directory_sync import sync_directory
-
-    try:
-        result = sync_directory()
-        msg = f"同步成功：门店 {result.get('store_count', 0)} 家，区域 {result.get('region_count', 0)} 个"
-        return redirect(url_for("contacts_page", sync_ok="1", sync_msg=msg))
-    except Exception as exc:
-        return redirect(url_for("contacts_page", sync_ok="0", sync_msg=f"同步失败：{exc}"))
-
-
 @app.route("/api/contacts/national", methods=["GET", "POST"])
 def api_contacts_national():
     from directory_sync import build_staff_directory, national_rows_for_page, upsert_national_recipient
@@ -1486,6 +1466,7 @@ def feishu_card_callback():
         "task_code": value.get("task_code") or "",
         "vin": value.get("vin") or "",
         "name": value.get("name") or "",
+        "store_code": value.get("store_code") or "",
         "store_name": value.get("store_name") or "",
         "region": value.get("region") or "",
     }
@@ -1653,78 +1634,6 @@ def api_vip_status():
     return jsonify(_vip_status_payload())
 
 
-@app.route("/api/vip/sync", methods=["POST"])
-def api_vip_sync():
-    denied = _require_todo_admin(as_json=True)
-    if denied is not None:
-        return denied
-    if _task_state["running"]:
-        return jsonify({"ok": False, "error": "已有任务在执行"}), 409
-
-    def _job():
-        from bitable_sync import sync_all
-        from directory_sync import sync_directory
-
-        vip = sync_all()
-        try:
-            vip["directory"] = sync_directory()
-        except Exception as exc:
-            vip["directory_error"] = str(exc)
-        return vip
-
-    _run_in_thread(_job)
-    return jsonify({"ok": True, "message": "已开始同步名单"})
-
-
-@app.route("/api/vip/pipeline", methods=["POST"])
-def api_vip_pipeline():
-    denied = _require_todo_admin(as_json=True)
-    if denied is not None:
-        return denied
-    if _task_state["running"]:
-        return jsonify({"ok": False, "error": "已有任务在执行"}), 409
-    payload = request.json or {}
-    skip_crawl = bool(payload.get("skip_crawl"))
-    force_refresh = bool(payload.get("force_refresh"))
-    dry_run = bool(payload.get("dry_run"))
-    import_xlsx = str(payload.get("import_xlsx") or "").strip()
-    test_phone = str(payload.get("test_phone") or "").strip()
-
-    def _job():
-        from pipeline import run_pipeline
-
-        return run_pipeline(
-            skip_crawl=skip_crawl,
-            force_refresh=force_refresh,
-            import_xlsx=import_xlsx or None,
-            dry_run=dry_run,
-            test_phone=test_phone or None,
-        )
-
-    _run_in_thread(_job)
-    return jsonify({"ok": True, "message": "已开始匹配并发送提醒"})
-
-
-@app.route("/api/vip/crawl", methods=["POST"])
-def api_vip_crawl():
-    denied = _require_todo_admin(as_json=True)
-    if denied is not None:
-        return denied
-    if _task_state["running"]:
-        return jsonify({"ok": False, "error": "已有任务在执行"}), 409
-
-    def _job():
-        data = fetch_maintenance_reminders(force_refresh=True)
-        return {
-            "ok": True,
-            "synced_at": data.get("synced_at") or "",
-            "record_count": data.get("record_count") or len(data.get("records") or []),
-        }
-
-    _run_in_thread(_job)
-    return jsonify({"ok": True, "message": "已请求更新保养提醒数据"})
-
-
 def _scheduler_loop() -> None:
     from bitable_sync import sync_all
     from directory_sync import sync_directory
@@ -1795,28 +1704,6 @@ def _start_vip_scheduler() -> bool:
     t.start()
     _set_scheduler_enabled(True)
     return True
-
-
-@app.route("/api/vip/scheduler/start", methods=["POST"])
-def api_vip_scheduler_start():
-    denied = _require_todo_admin(as_json=True)
-    if denied is not None:
-        return denied
-    if _task_state["scheduler_running"]:
-        return jsonify({"ok": True, "message": "定时等候已在运行"})
-    _start_vip_scheduler()
-    return jsonify({"ok": True, "message": "已启动定时等候（00:00 / 09:00）"})
-
-
-@app.route("/api/vip/scheduler/stop", methods=["POST"])
-def api_vip_scheduler_stop():
-    denied = _require_todo_admin(as_json=True)
-    if denied is not None:
-        return denied
-    _task_state["scheduler_stop"] = True
-    _task_state["scheduler_running"] = False
-    _set_scheduler_enabled(False)
-    return jsonify({"ok": True, "message": "已停止定时等候"})
 
 
 # ── HeroClaw 通知管理统一模块 ──────────────────────────────────

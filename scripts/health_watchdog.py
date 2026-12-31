@@ -28,6 +28,7 @@ from feishu_client import (  # noqa: E402
     send_card_message,
     send_text_message,
     vip_action_link,
+    vip_card_buttons,
 )
 from privacy_utils import mask_sensitive_text  # noqa: E402
 from time_utils import beijing_strftime, ensure_beijing_tz  # noqa: E402
@@ -129,6 +130,7 @@ def maybe_alert(state: dict, *, ok: bool, detail: str, url: str, cooldown_sec: i
         except (TypeError, ValueError):
             pass
 
+    wd_buttons = vip_card_buttons(summary_only=True)
     action_url, action_label = vip_action_link("service_health_alert")
 
     if ok:
@@ -143,6 +145,7 @@ def maybe_alert(state: dict, *, ok: bool, detail: str, url: str, cooldown_sec: i
                     event_type="service_health_alert",
                     action_url=action_url,
                     action_label=action_label,
+                    buttons=wd_buttons,
                     recipient_name=admin_name,
                     recipient_role="admin",
                 ):
@@ -220,6 +223,7 @@ def maybe_alert(state: dict, *, ok: bool, detail: str, url: str, cooldown_sec: i
                 event_type="service_health_alert",
                 action_url=action_url,
                 action_label=action_label,
+                buttons=wd_buttons,
                 recipient_name=admin_name,
                 recipient_role="admin",
             ):

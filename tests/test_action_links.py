@@ -43,6 +43,26 @@ def _card_button_labels(card: dict[str, Any]) -> list[str]:
     return labels
 
 
+def _card_button_details(card: dict[str, Any]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for elem in card.get("elements") or []:
+        if isinstance(elem, dict) and elem.get("tag") == "action":
+            for act in elem.get("actions") or []:
+                if isinstance(act, dict) and act.get("tag") == "button":
+                    out.append(act)
+    return out
+
+
+def _card_notes(card: dict[str, Any]) -> str:
+    parts: list[str] = []
+    for elem in card.get("elements") or []:
+        if isinstance(elem, dict) and elem.get("tag") == "note":
+            for sub in elem.get("elements") or []:
+                if isinstance(sub, dict) and sub.get("content"):
+                    parts.append(str(sub["content"]))
+    return " ".join(parts)
+
+
 class _FakeResp:
     def __init__(self, payload: dict[str, Any], status: int = 200) -> None:
         self.status = status
@@ -65,19 +85,27 @@ def test_vip_action_link_defaults_and_env_overrides(monkeypatch: pytest.MonkeyPa
 
     assert fc.vip_action_link() == (
         "https://sso-after-sales.m-hero.com/vip/",
-        "进入 VIP 保养提醒",
+        "查看 VIP 保养明细",
+    )
+    assert fc.vip_action_link("vip_task_matched", store_code="D001") == (
+        "https://sso-after-sales.m-hero.com/vip/stores/D001",
+        "查看本店 VIP 车辆",
     )
 
     monkeypatch.setenv("MHERO_PUBLIC_BASE_URL", "https://staging.example.test/")
     assert fc.vip_action_link("vip_task_matched") == (
         "https://staging.example.test/vip/",
-        "进入 VIP 保养提醒",
+        "查看 VIP 保养明细",
+    )
+    assert fc.vip_action_link("vip_task_matched", store_code="D001") == (
+        "https://staging.example.test/vip/stores/D001",
+        "查看本店 VIP 车辆",
     )
 
     monkeypatch.setenv("VIP_PUBLIC_BASE_URL", "https://custom.example.test/vip")
     assert fc.vip_action_link() == (
         "https://custom.example.test/vip",
-        "进入 VIP 保养提醒",
+        "查看 VIP 保养明细",
     )
 
 
@@ -96,25 +124,42 @@ def test_build_vip_alert_card_includes_link_button_for_every_role_and_state(monk
         "task_code": "TK20261230001",
     }
 
-    # 1) 督导未确认卡片：同时保留「已提醒门店」回调按钮 + 「进入 VIP 保养提醒」跳转按钮
+    # 1) 督导未确认卡片：保留「已提醒门店」回调按钮 + 「查看本店 VIP 车辆」+ 「前往 VIP 概览」
     c_sup = fc.build_vip_alert_card(sample, role="supervisor", tracking_record_id="rec_1")
-    assert _card_button_labels(c_sup) == ["已提醒门店", "进入 VIP 保养提醒"]
+    assert _card_button_labels(c_sup) == ["已提醒门店", "查看本店 VIP 车辆", "前往 VIP 概览"]
     assert _card_url_buttons(c_sup) == [
-        ("进入 VIP 保养提醒", "https://sso-after-sales.m-hero.com/vip/")
+        ("查看本店 VIP 车辆", "https://sso-after-sales.m-hero.com/vip/stores/D001"),
+        ("前往 VIP 概览", "https://sso-after-sales.m-hero.com/vip/"),
     ]
+    sup_btns = _card_button_details(c_sup)
+    assert [b["type"] for b in sup_btns] == ["primary", "default", "default"]
+    assert all("multi_url" in b and b["multi_url"]["pc_url"] == b["url"] for b in sup_btns[1:])
+    assert "猛士售后智能管理" in _card_notes(c_sup)
 
-    # 2) 督导已确认卡片：保留「进入 VIP 保养提醒」主按钮
+    # 2) 督导已确认卡片：保留「查看本店 VIP 车辆」主按钮 + 「前往 VIP 概览」次按钮
     c_sup_done = fc.build_vip_alert_card(sample, role="supervisor", tracking_record_id="rec_1", confirmed=True)
     assert _card_url_buttons(c_sup_done) == [
-        ("进入 VIP 保养提醒", "https://sso-after-sales.m-hero.com/vip/")
+        ("查看本店 VIP 车辆", "https://sso-after-sales.m-hero.com/vip/stores/D001"),
+        ("前往 VIP 概览", "https://sso-after-sales.m-hero.com/vip/"),
     ]
+    assert [b["type"] for b in _card_button_details(c_sup_done)] == ["primary", "default"]
+    assert "猛士售后智能管理" in _card_notes(c_sup_done)
 
-    # 3) 管理员 / 全国 / 门店卡片：带「进入 VIP 保养提醒」主按钮
+    # 3) 管理员 / 全国 / 门店单店卡片：带「查看本店 VIP 车辆」(primary) + 「前往 VIP 概览」(default)
     for role in ("admin", "national", "store", ""):
         c_other = fc.build_vip_alert_card(sample, role=role)
         assert _card_url_buttons(c_other) == [
-            ("进入 VIP 保养提醒", "https://sso-after-sales.m-hero.com/vip/")
+            ("查看本店 VIP 车辆", "https://sso-after-sales.m-hero.com/vip/stores/D001"),
+            ("前往 VIP 概览", "https://sso-after-sales.m-hero.com/vip/"),
         ]
+        assert [b["type"] for b in _card_button_details(c_other)] == ["primary", "default"]
+        assert "猛士售后智能管理" in _card_notes(c_other)
+
+    # 4) 无门店编码的汇总卡片：带「查看 VIP 保养明细」(primary)
+    c_summary = fc.build_vip_alert_card({k: v for k, v in sample.items() if k != "store_code"}, role="admin")
+    assert _card_url_buttons(c_summary) == [
+        ("查看 VIP 保养明细", "https://sso-after-sales.m-hero.com/vip/")
+    ]
 
 
 def test_vip_notify_matches_watchdog_and_test_send_carry_action_links(
@@ -215,20 +260,25 @@ def test_vip_notify_matches_watchdog_and_test_send_carry_action_links(
     notify_sends = [p for p in sent_payloads if p["channel"] == "notify"]
     todo_sends = [p for p in sent_payloads if p["channel"] == "todo"]
     assert len(notify_sends) == 1
-    assert notify_sends[0]["action_url"] == "https://portal.example.test/vip/"
-    assert notify_sends[0]["action_label"] == "进入 VIP 保养提醒"
+    assert notify_sends[0]["action_url"] == "https://portal.example.test/vip/stores/D001"
+    assert notify_sends[0]["action_label"] == "查看本店 VIP 车辆"
+    assert notify_sends[0]["buttons"] == [
+        {"label": "查看本店 VIP 车辆", "url": "https://portal.example.test/vip/stores/D001", "type": "primary"},
+        {"label": "前往 VIP 概览", "url": "https://portal.example.test/vip/", "type": "default"},
+    ]
     assert _card_url_buttons(notify_sends[0]["card"]) == [
-        ("进入 VIP 保养提醒", "https://portal.example.test/vip/")
+        ("查看本店 VIP 车辆", "https://portal.example.test/vip/stores/D001"),
+        ("前往 VIP 概览", "https://portal.example.test/vip/"),
     ]
     assert len(todo_sends) == 2
     for tp in todo_sends:
-        assert tp["action_url"] == "https://portal.example.test/vip/"
-        assert tp["action_label"] == "进入 VIP 保养提醒"
-        assert tp["todo"]["origin_url"] == "https://portal.example.test/vip/"
-        assert tp["todo"]["origin_title"] == "进入 VIP 保养提醒"
-        assert "进入 VIP 保养提醒：https://portal.example.test/vip/" in tp["todo"]["description"]
+        assert tp["action_url"] == "https://portal.example.test/vip/stores/D001"
+        assert tp["action_label"] == "查看本店 VIP 车辆"
+        assert tp["todo"]["origin_url"] == "https://portal.example.test/vip/stores/D001"
+        assert tp["todo"]["origin_title"] == "查看本店 VIP 车辆"
+        assert "查看本店 VIP 车辆：https://portal.example.test/vip/stores/D001" in tp["todo"]["description"]
 
-    # 2) 健康守护异常告警 & 恢复通知均附 /vip/ 链接与文案
+    # 2) 健康守护异常告警 & 恢复通知均附 /vip/ 汇总按钮与文案
     sent_payloads.clear()
     monkeypatch.setattr(hw, "STATE_PATH", tmp_path / "wd_state.json")
     monkeypatch.setattr(hw, "NOTIFY_RULES_PATH", tmp_path / "no_wd_rules.json")
@@ -241,8 +291,11 @@ def test_vip_notify_matches_watchdog_and_test_send_carry_action_links(
     assert len(sent_payloads) == 2
     for wp in sent_payloads:
         assert wp["action_url"] == "https://portal.example.test/vip/"
-        assert wp["action_label"] == "进入 VIP 保养提醒"
-        assert "进入 VIP 保养提醒：https://portal.example.test/vip/" in wp["text"]
+        assert wp["action_label"] == "查看 VIP 保养明细"
+        assert wp["buttons"] == [
+            {"label": "查看 VIP 保养明细", "url": "https://portal.example.test/vip/", "type": "primary"}
+        ]
+        assert "查看 VIP 保养明细：https://portal.example.test/vip/" in wp["text"]
 
     # 3) 通知管理测试发送（/api/notifications/test）
     sent_payloads.clear()
@@ -351,13 +404,13 @@ def test_vip_direct_feishu_todo_text_rule_watchdog_rule_and_card_callback_links(
     assert res["sent"] == 1
     assert res["todos_created"] == 1
     assert len(sent_texts) == 1
-    assert "进入 VIP 保养提醒：https://direct.example.test/vip/" in sent_texts[0][1]
+    assert "查看本店 VIP 车辆：https://direct.example.test/vip/stores/D001" in sent_texts[0][1]
     assert len(task_posts) == 1
     assert task_posts[0]["origin"]["href"] == {
-        "title": "进入 VIP 保养提醒",
-        "url": "https://direct.example.test/vip/",
+        "title": "查看本店 VIP 车辆",
+        "url": "https://direct.example.test/vip/stores/D001",
     }
-    assert "进入 VIP 保养提醒：https://direct.example.test/vip/" in task_posts[0]["description"]
+    assert "查看本店 VIP 车辆：https://direct.example.test/vip/stores/D001" in task_posts[0]["description"]
 
     # 规则驱动的守护告警（dispatch_rule_to_recipients -> fallback_send_notify）也附带 /vip/ 链接
     wd_sent: list[tuple[str, str, str, str]] = []
@@ -379,10 +432,10 @@ def test_vip_direct_feishu_todo_text_rule_watchdog_rule_and_card_callback_links(
     )
     assert len(wd_sent) == 1
     assert wd_sent[0][2] == "https://direct.example.test/vip/"
-    assert wd_sent[0][3] == "进入 VIP 保养提醒"
-    assert "进入 VIP 保养提醒：https://direct.example.test/vip/" in wd_sent[0][1]
+    assert wd_sent[0][3] == "查看 VIP 保养明细"
+    assert "查看 VIP 保养明细：https://direct.example.test/vip/" in wd_sent[0][1]
 
-    # /feishu/card 回调返回已确认卡片也带「进入 VIP 保养提醒」直达按钮
+    # /feishu/card 回调返回已确认卡片也带单店直达按钮（无 store_code 时退化为「查看 VIP 保养明细」）
     monkeypatch.setattr(wc, "_feishu_verification_token", lambda: "")
     monkeypatch.setattr(wc, "_card_callback_should_skip", lambda _rid: True)
     cb_resp = wc.app.test_client().post(
@@ -400,6 +453,7 @@ def test_vip_direct_feishu_todo_text_rule_watchdog_rule_and_card_callback_links(
                         "task_code": "TK_DIRECT_01",
                         "vin": "TESTVIN0000777701",
                         "name": "示例车主",
+                        "store_code": "D001",
                         "store_name": "武汉示范店",
                         "region": "华中区",
                     }
@@ -410,6 +464,7 @@ def test_vip_direct_feishu_todo_text_rule_watchdog_rule_and_card_callback_links(
     assert cb_resp.status_code == 200
     cb_card = cb_resp.get_json()["card"]["data"]
     assert _card_url_buttons(cb_card) == [
-        ("进入 VIP 保养提醒", "https://direct.example.test/vip/")
+        ("查看本店 VIP 车辆", "https://direct.example.test/vip/stores/D001"),
+        ("前往 VIP 概览", "https://direct.example.test/vip/"),
     ]
 

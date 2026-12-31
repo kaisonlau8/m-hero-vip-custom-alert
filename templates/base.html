@@ -19,7 +19,6 @@
   <link rel="apple-touch-icon" sizes="180x180" href="/ds/brand/icon-180.png">
   <meta name="theme-color" content="#ffffff">
   <style>{{ ds_css()|safe }}</style>
-  <style>{{ ds_feedback_css()|safe }}</style>
   <script>{{ ds_feedback()|safe }}</script>
   {# VIP 站点专属微调（顶栏 1360px/24px/56px、.ds-nav 与 .container 均继承 ds/antd-lite.css） #}
   <style>
@@ -73,7 +72,7 @@
   <div class="container"{% if request.path != '/' %} data-ds-back="/" data-ds-back-label="仪表盘"{% endif %}>
     {% block content %}{% endblock %}
   </div>
-  <footer class="ant-page-footer" style="text-align:center;padding:0 var(--ds-page-pad, 24px) var(--ant-space-5)">猛士科技 · 交付服务部 · 服务运营 · 刘明轩开发</footer>
+  <footer class="ant-page-footer" style="text-align:center;padding:0 var(--ds-page-pad, 24px) var(--ant-space-5)">猛士售后智能管理 · 猛士科技 · 交付服务部 · 刘明轩开发</footer>
   <script>{{ ds_cards()|safe }}</script>
 </body>
 </html>

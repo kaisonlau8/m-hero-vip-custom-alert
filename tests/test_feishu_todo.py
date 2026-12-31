@@ -218,7 +218,7 @@ def test_notify_matches_creates_todos_for_regional_and_national_and_is_idempoten
     assert sup_body["members"] == [{"id": "ou_sup_1", "type": "user", "role": "assignee"}]
     assert sup_body["due"]["timestamp"] == parse_due_ms("2026-12-31")
     assert sup_body["origin"]["platform_i18n_name"]["zh_cn"] == "VIP 保养提醒"
-    assert sup_body["origin"]["href"]["url"] == "https://console.example.test/vip"
+    assert sup_body["origin"]["href"]["url"] == "https://console.example.test/vip/stores/D001"
     assert sup_body["client_token"] == make_client_token(
         "m-hero-vip-custom-alert",
         "TK202612280001:ou_sup_1",

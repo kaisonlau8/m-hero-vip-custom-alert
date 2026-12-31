@@ -154,15 +154,18 @@ def test_vip_five_role_rbac_and_store_isolation(tmp_path: Path, monkeypatch: pyt
     auth = _setup_vip_rbac_env(tmp_path, monkeypatch)
     client = wc.app.test_client()
 
-    # ── 1) admin: 全读写 ──────────────────────────────────────────
+    # ── 1) admin: 全读写，手动触发与手动同步 UI 已下线 ────────────
     client.set_cookie(auth.cfg.cookie_name, _cookie(auth, "adm1", "admin", ga=True))
     dash_adm = client.get("/").get_data(as_text=True)
-    assert 'id="btn-vip-pipeline"' in dash_adm
+    assert 'id="btn-vip-pipeline"' not in dash_adm and 'id="btn-vip-sync"' not in dash_adm
     assert 'href="/notifications"' in dash_adm and 'href="/contacts"' in dash_adm
     assert VIN_D1 in dash_adm and VIN_D2 in dash_adm
     assert client.get("/notifications").status_code == 200
     assert client.get("/contacts").status_code == 200
+    assert 'action="/contacts/sync"' not in client.get("/contacts").get_data(as_text=True)
     assert client.get("/api/vip/reminders").get_json()["total"] == 2
+    for gone_ep in ("/api/vip/sync", "/api/vip/crawl", "/api/vip/pipeline", "/api/vip/scheduler/start", "/api/vip/scheduler/stop", "/contacts/sync"):
+        assert client.post(gone_ep, json={}).status_code == 404
 
     # ── 2) readonly_admin: 全国全量只读 + 零写入 ──────────────────
     client.set_cookie(auth.cfg.cookie_name, _cookie(auth, "ro1", "readonly_admin"))
@@ -174,7 +177,7 @@ def test_vip_five_role_rbac_and_store_isolation(tmp_path: Path, monkeypatch: pyt
     assert client.get("/api/vip/reminders").get_json()["total"] == 2
     contacts_ro = client.get("/contacts").get_data(as_text=True)
     assert 'action="/contacts/sync"' not in contacts_ro and 'id="btn-vip-nat-add"' not in contacts_ro
-    for ep in ("/api/vip/sync", "/api/vip/crawl", "/api/vip/pipeline", "/api/vip/scheduler/start", "/api/vip/scheduler/stop", "/contacts/sync", "/api/todo-settings", "/api/contacts/national"):
+    for ep in ("/api/todo-settings", "/api/contacts/national"):
         assert client.post(ep, json={}).status_code == 403
 
     # ── 3) supervisor: 全国可读对标 + 零写入 + 隐藏通知管理 ──────
@@ -190,7 +193,7 @@ def test_vip_five_role_rbac_and_store_isolation(tmp_path: Path, monkeypatch: pyt
     assert 'href="/notifications"' not in client.get("/contacts").get_data(as_text=True)
     for blocked in ("/notifications", "/api/todo-settings", "/api/contacts/national"):
         assert client.get(blocked).status_code == 403
-    for ep in ("/api/vip/sync", "/api/vip/pipeline", "/contacts/sync", "/api/todo-settings", "/api/notifications/rules"):
+    for ep in ("/api/todo-settings", "/api/notifications/rules", "/api/contacts/national"):
         assert client.post(ep, json={}).status_code == 403
 
     # ── 4) store(D001): 严格行级隔离 + 零写入 ────────────────────
@@ -215,7 +218,7 @@ def test_vip_five_role_rbac_and_store_isolation(tmp_path: Path, monkeypatch: pyt
     assert client.get("/stores/D002").status_code == 403
     for blocked in ("/contacts", "/notifications", "/api/todo-settings"):
         assert client.get(blocked).status_code == 403
-    assert client.post("/api/vip/pipeline", json={}).status_code == 403
+    assert client.post("/api/todo-settings", json={}).status_code == 403
 
     # ── 4b) store(空绑定): 友好空态，绝不回退全量 ────────────────
     client.set_cookie(auth.cfg.cookie_name, _cookie(auth, "store_empty", "store"))
@@ -237,4 +240,4 @@ def test_vip_five_role_rbac_and_store_isolation(tmp_path: Path, monkeypatch: pyt
     assert 'href="/notifications"' not in dash_u and 'href="/contacts"' not in dash_u
     for blocked in ("/api/vip/reminders", "/stores/D001", "/contacts", "/notifications", "/api/todo-settings"):
         assert client.get(blocked).status_code == 403
-    assert client.post("/api/vip/pipeline", json={}).status_code == 403
+    assert client.post("/api/todo-settings", json={}).status_code == 403
