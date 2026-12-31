@@ -22,7 +22,7 @@
 <div class="ant-card ant-card-table">
   <div class="ant-card-head"><h2 class="ant-card-head-title">门店列表 <span class="ant-card-head-sub">{{ store_list | length }} 家</span></h2></div>
   <div class="ant-card-body">
-  <div class="tw ant-table-wrap"><table data-ds-primary><thead><tr><th>店代码</th><th data-card-title>店名称</th><th>区域</th><th>督导</th><th>售后负责人</th></tr></thead>
+  <div class="tw ant-table-wrap"><table data-ds-primary><thead><tr><th>门店编码</th><th data-card-title>门店名称</th><th>售后区域</th><th>服务督导</th><th>售后负责人</th></tr></thead>
     <tbody>
     {% for s in store_list %}
     <tr>
@@ -41,11 +41,11 @@
         {% endif %}
       </td>
       <td>{{ s.region }}</td>
-      <td>{{ s.supervisor }}</td>
-      <td>{% if s.manager_ok %}{{ s.manager or "已配置" }}{% else %}<span class="ant-tag ant-tag-error">未匹配</span>{% endif %}</td>
+      <td>{{ s.supervisor or '—' }}</td>
+      <td>{% if s.manager_ok %}{{ s.manager or "已配置" }}{% else %}<span class="ant-tag ant-tag-error">待配置</span>{% endif %}</td>
     </tr>
     {% else %}
-    <tr><td colspan="5" class="muted">暂无门店联系人数据</td></tr>
+    <tr><td colspan="5" class="muted" style="text-align:center;">暂无门店联系人数据</td></tr>
     {% endfor %}
     </tbody>
   </table></div>

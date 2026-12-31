@@ -41,7 +41,7 @@
 {% endif %}
 
 <div class="ant-card">
-  <div class="ant-card-head"><h2 class="ant-card-head-title">自动运行状态</h2><div class="ant-card-extra"><span class="ant-card-head-sub">每日 00:00 自动更新名单 · 09:00 自动匹配并发送提醒</span></div></div>
+  <div class="ant-card-head"><h2 class="ant-card-head-title">自动运行状态</h2><div class="ant-card-extra"><span class="ant-card-head-sub">每日 00:00 更新客户档案 · 09:00 定时推送保养提醒</span></div></div>
   <div class="ant-card-body">
   <p class="muted" id="vip-detail" data-af-placeholder-spin="sm" data-ds-skeleton>加载中…</p>
   </div>
@@ -308,11 +308,11 @@ function refreshVipStatus() {
     if (totalEl) totalEl.textContent = hub.ready ? hub.record_count : '—';
 
     var parts = [];
-    parts.push(d.task_running ? '任务执行中…' : '空闲');
-    parts.push(d.scheduler_running ? '定时等候中' : '定时未启动');
-    if (hub.synced_at) parts.push('保养数据 ' + hub.synced_at);
-    if (d.sync_state && d.sync_state.synced_at) parts.push('名单更新 ' + d.sync_state.synced_at);
-    if (d.last_error) parts.push('错误: ' + d.last_error);
+    parts.push(d.task_running ? '任务执行中…' : '运行正常');
+    parts.push(d.scheduler_running ? '定时调度已启用' : '定时调度未启用');
+    if (hub.synced_at) parts.push('保养数据更新于 ' + hub.synced_at);
+    if (d.sync_state && d.sync_state.synced_at) parts.push('客户档案更新于 ' + d.sync_state.synced_at);
+    if (d.last_error) parts.push('最近异常：' + d.last_error);
     setVipDetail(parts.join(' · '), !!d.task_running);
     if (prevTaskRunning && !d.task_running) {
       refreshVipReminders();

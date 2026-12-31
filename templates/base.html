@@ -1,7 +1,7 @@
 {% macro vip_nav_links() -%}
 <a href="/" class="{{ 'cur' if request.path == '/' }}" {% if request.path == '/' %}aria-current="page"{% endif %}><svg class="ai" aria-hidden="true"><use href="#i-dashboard"/></svg>仪表盘</a>
 {% if nav_perms.show_contacts %}
-<a href="/contacts" class="{{ 'cur' if request.path.startswith('/contacts') }}" {% if request.path.startswith('/contacts') %}aria-current="page"{% endif %}><svg class="ai" aria-hidden="true"><use href="#i-team"/></svg>联系人</a>
+<a href="/contacts" class="{{ 'cur' if request.path.startswith('/contacts') }}" {% if request.path.startswith('/contacts') %}aria-current="page"{% endif %}><svg class="ai" aria-hidden="true"><use href="#i-team"/></svg>门店联系人</a>
 {% endif %}
 {% if nav_perms.show_notifications %}
 <a href="/notifications" class="{{ 'cur' if request.path.startswith('/notifications') }}" {% if request.path.startswith('/notifications') %}aria-current="page"{% endif %}><svg class="ai" aria-hidden="true"><use href="#i-bell"/></svg>通知管理</a>
@@ -23,6 +23,13 @@
   {# VIP 站点专属微调（顶栏 1360px/24px/56px、.ds-nav 与 .container 均继承 ds/antd-lite.css） #}
   <style>
     .stat .num, td { font-variant-numeric: tabular-nums; }
+    .grid { margin-bottom: 16px; }
+    .stat { padding: 16px 20px; }
+    .stat .label { margin-top: 4px; }
+    .ant-tag { display: inline-flex; align-items: center; justify-content: center; height: 24px; padding: 0 9px; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 1; }
+    .ant-tag-orange { background: #fff7ed; color: #9a3412; border-color: #fed7aa; }
+    .ant-tag-green { background: #f0fdf4; color: #166534; border-color: #bbf7d0; }
+    .ant-tag-error { background: #fef2f2; color: #991b1b; border-color: #fecaca; }
     .entity-link { color: var(--color-button-ghost-foreground, #1677ff); text-decoration: none; font-weight: 500; white-space: nowrap; }
     .entity-link:hover { text-decoration: underline; }
     .entity-link-vin { font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); }
