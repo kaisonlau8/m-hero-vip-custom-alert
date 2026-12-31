@@ -93,14 +93,19 @@ def test_dashboard_uses_clean_business_copy_without_dms_browser_controls(monkeyp
         "▼", "▾", "→", "⚠️", "🚨", "🔴", "Playwright", "Chromium", "SQLite", "JSON",
         "vip-todo-settings-form", 'action="/contacts/todo-settings"',
         'action="/contacts/sync"', "立即同步", "从「猛士联络人」同步", "猛士服务运营",
+        "系统自动同步", "全国收件人", "btn-vip-nat-add", "vip-nat-modal", "<form", "<button",
         "<th>手机号</th>", "不选客户级别则接收全部级别", "适用客户级别、飞书通知", "onsubmit=\"return confirm",
     ):
         assert forbidden not in contacts_visible
     assert "前往通知管理" in contacts_visible
     assert 'href="/notifications"' in contacts_visible
-    assert 'id="btn-vip-nat-add"' in contacts_visible
-    assert 'id="vip-nat-modal"' in contacts_visible
-    assert 'id="vip-nat-del-modal"' in contacts_visible
+    assert "前往猛士联络人维护" in contacts_visible
+    assert 'href="https://sso-after-sales.m-hero.com/contacts/"' in contacts_visible
+
+    for method in ("post", "put", "patch", "delete"):
+        resp = getattr(client, method)("/api/contacts/store", json={"code": "D001", "manager_name": "测试"})
+        assert resp.status_code == 403
+        assert "猛士联络人" in resp.get_json()["error"]
 
     # 操作反馈横幅采用零占位浮层 Toast，不挤压正文流
     contacts_msg_html = client.get("/contacts?sync_ok=1&sync_msg=已保存全国收件人").get_data(as_text=True)
@@ -139,19 +144,26 @@ def test_vip_notifications_management_page_and_api(tmp_path, monkeypatch):
         lambda: [{"name": "全国总", "phone": "138****0001", "levels": ["S级"], "resolved": True}],
     )
 
+    import re as _re
+
     client = web_console.app.test_client()
     r = client.get("/notifications")
     assert r.status_code == 200
     html = r.get_data(as_text=True)
-    visible = html.split("<body", 1)[1].split("<script>", 1)[0]
+    visible = _re.sub(r"<(script|style)\b[^>]*>.*?</\1>", "", html.split("<body", 1)[1], flags=_re.S | _re.I)
     assert "通知管理" in visible
-    assert "VIP 客户保养招揽跟进提醒" in visible
+    assert "VIP 客户保养招揽跟进提醒" in html
     assert "收件目录" in visible
     assert 'id="hc-extra-top-slot"' in html
     assert html.count('id="vip-contacts-linkage-card"') == 1
-    assert "管理门店联系人与全国收件人" in visible
-    assert "全国总（S级）" in visible
-    for forbidden in ("▼", "▾", "→", "SQLite", "JSON", "open_id", "（系统自动同步）"):
+    assert html.count('id="vip-national-card"') == 1
+    assert "查看门店联系人" in visible
+    assert "全国收件人" in visible
+    assert "全国总" in visible
+    assert "S级" in visible
+    assert 'id="btn-vip-nat-add"' in html
+    assert 'id="vip-nat-modal"' in html
+    for forbidden in ("▼", "▾", "→", "SQLite", "JSON", "open_id", "（系统自动同步）", "138****0001"):
         assert forbidden not in visible
 
     # 验证共享占位符校验与安全测试发送防群发拦截
@@ -251,8 +263,12 @@ def test_vip_national_recipients_crud_and_heroclaw_recipient_names(tmp_path, mon
     edited = next(x for x in r_ed.get_json()["items"] if x["name"] == "周总（全国）")
     assert edited["levels"] == ["S级"]
 
+    notif_html = client.get("/notifications").get_data(as_text=True)
+    assert "周总（全国）" in notif_html
+    assert "13900005678" not in notif_html
+    assert "139****5678" not in notif_html
     contacts_html = client.get("/contacts").get_data(as_text=True)
-    assert "周总（全国）" in contacts_html
+    assert "全国收件人" not in contacts_html
     assert "13900005678" not in contacts_html
 
     # 删除

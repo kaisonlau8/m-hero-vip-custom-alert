@@ -161,11 +161,20 @@ def test_vip_five_role_rbac_and_store_isolation(tmp_path: Path, monkeypatch: pyt
     assert 'href="/notifications"' in dash_adm and 'href="/contacts"' in dash_adm
     assert VIN_D1 in dash_adm and VIN_D2 in dash_adm
     assert client.get("/notifications").status_code == 200
+    notif_adm = client.get("/notifications").get_data(as_text=True)
+    assert 'id="vip-national-card"' in notif_adm and 'id="btn-vip-nat-add"' in notif_adm
     assert client.get("/contacts").status_code == 200
-    assert 'action="/contacts/sync"' not in client.get("/contacts").get_data(as_text=True)
+    contacts_adm = client.get("/contacts").get_data(as_text=True)
+    assert "前往猛士联络人维护" in contacts_adm
+    assert 'href="https://sso-after-sales.m-hero.com/contacts/"' in contacts_adm
+    assert 'action="/contacts/sync"' not in contacts_adm and "全国收件人" not in contacts_adm and 'id="btn-vip-nat-add"' not in contacts_adm
     assert client.get("/api/vip/reminders").get_json()["total"] == 2
     for gone_ep in ("/api/vip/sync", "/api/vip/crawl", "/api/vip/pipeline", "/api/vip/scheduler/start", "/api/vip/scheduler/stop", "/contacts/sync"):
         assert client.post(gone_ep, json={}).status_code == 404
+    for method in ("post", "put", "patch", "delete"):
+        r_store = getattr(client, method)("/api/contacts/store", json={"code": "D001", "manager_name": "测试"})
+        assert r_store.status_code == 403
+        assert "猛士联络人" in r_store.get_json()["error"]
 
     # ── 2) readonly_admin: 全国全量只读 + 零写入 ──────────────────
     client.set_cookie(auth.cfg.cookie_name, _cookie(auth, "ro1", "readonly_admin"))
@@ -173,11 +182,12 @@ def test_vip_five_role_rbac_and_store_isolation(tmp_path: Path, monkeypatch: pyt
     assert 'id="btn-vip-pipeline"' not in dash_ro and 'id="btn-vip-sync"' not in dash_ro
     assert 'href="/notifications"' in dash_ro and 'href="/contacts"' in dash_ro
     assert VIN_D1 in dash_ro and VIN_D2 in dash_ro
-    assert client.get("/notifications").status_code == 200
+    notif_ro = client.get("/notifications").get_data(as_text=True)
+    assert 'id="vip-national-card"' in notif_ro and 'id="btn-vip-nat-add"' not in notif_ro and "data-vnat-edit=" not in notif_ro
     assert client.get("/api/vip/reminders").get_json()["total"] == 2
     contacts_ro = client.get("/contacts").get_data(as_text=True)
-    assert 'action="/contacts/sync"' not in contacts_ro and 'id="btn-vip-nat-add"' not in contacts_ro
-    for ep in ("/api/todo-settings", "/api/contacts/national"):
+    assert 'action="/contacts/sync"' not in contacts_ro and 'id="btn-vip-nat-add"' not in contacts_ro and "全国收件人" not in contacts_ro
+    for ep in ("/api/todo-settings", "/api/contacts/national", "/api/contacts/store"):
         assert client.post(ep, json={}).status_code == 403
 
     # ── 3) supervisor: 全国可读对标 + 零写入 + 隐藏通知管理 ──────
@@ -190,10 +200,12 @@ def test_vip_five_role_rbac_and_store_isolation(tmp_path: Path, monkeypatch: pyt
     assert client.get("/api/vip/reminders").get_json()["total"] == 2
     assert client.get("/stores/D002").status_code == 200
     assert client.get("/contacts").status_code == 200
-    assert 'href="/notifications"' not in client.get("/contacts").get_data(as_text=True)
+    contacts_sup = client.get("/contacts").get_data(as_text=True)
+    assert 'href="/notifications"' not in contacts_sup
+    assert "前往猛士联络人维护" in contacts_sup and "全国收件人" not in contacts_sup
     for blocked in ("/notifications", "/api/todo-settings", "/api/contacts/national"):
         assert client.get(blocked).status_code == 403
-    for ep in ("/api/todo-settings", "/api/notifications/rules", "/api/contacts/national"):
+    for ep in ("/api/todo-settings", "/api/notifications/rules", "/api/contacts/national", "/api/contacts/store"):
         assert client.post(ep, json={}).status_code == 403
 
     # ── 4) store(D001): 严格行级隔离 + 零写入 ────────────────────
